@@ -42,7 +42,7 @@
 
 [b]大模型也会打错牌。[/b]卖牌、分解卡牌、出售遗物都会真实生效且不可撤销。多名真人与 AI 混房、混用其他玩法 Mod 尚未充分验证。
 
-完整接入步骤、存档位置和排查方法见 Mod 文件夹中的 [b]安装说明.md[/b]。本项目源码以 [b]MIT 协议[/b]在 GitHub 开源（仓库链接待公开后补充），不含任何原版游戏资产或数据表。遇到问题欢迎留言，附上游戏和 Mod 版本、AI 人数、连接方式、所在界面及复现步骤。贴图或报错前请遮住账号、密钥、本机路径、临时 MCP 地址和私人对话。
+完整接入步骤、存档位置和排查方法见 Mod 文件夹中的 [b]安装说明.md[/b]。[url=https://github.com/yuchen-ya/WitchCompanion]GitHub 源码仓库 · yuchen-ya/WitchCompanion[/url] 采用 [b]MIT 协议[/b]，不含任何原版游戏资产或数据表。遇到问题欢迎留言，附上游戏和 Mod 版本、AI 人数、连接方式、所在界面及复现步骤。贴图或报错前请遮住账号、密钥、本机路径、临时 MCP 地址和私人对话。
 
 [hr][/hr]
 [h2]English summary[/h2]
@@ -50,4 +50,4 @@
 
 Back up your save before starting a new run. Install [b]uv[/b], restart Steam and allow about 4 GiB for three local copies, plus space for downloads and saves (no PowerShell 7 or .NET SDK required). Start with one teammate in the host lobby. Copy its local Streamable HTTP URL or stdio config into your MCP client, then send the copied prompt to the agent. Use one independent agent per seat. Reconnect the same profile numbers when resuming a run.
 
-Open-source under the MIT License. Bring your own model and account. Cloud providers receive the game data and team messages your agents read. Usage fees may apply. Keep temporary MCP URLs private.
+[url=https://github.com/yuchen-ya/WitchCompanion]Source code on GitHub[/url] · MIT License. Bring your own model and account. Cloud providers receive the game data and team messages your agents read. Usage fees may apply. Keep temporary MCP URLs private.
