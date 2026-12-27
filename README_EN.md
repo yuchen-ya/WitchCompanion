@@ -6,7 +6,7 @@
 
 **AI co-op teammates for *Witch's Apocalyptic Journey* · Windows · Steam · Normal Mode**
 
-[简体中文](README.md) | **English** · [Player guide (Chinese)](docs/workshop-install.md) · [Install from source](#install-from-source) · [Changelog](CHANGELOG.md)
+[简体中文](README.md) | **English** · [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483) · [Player guide (Chinese)](docs/workshop-install.md) · [Install from source](#install-from-source) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -16,7 +16,7 @@ You host the game, play your own character and choose the route and encounters. 
 
 ![A four-player party choosing an encounter, with AI teammates discussing tactics in the lower-left chat panel](docs/assets/map-chat.jpg)
 
-**The Steam Workshop listing for 0.5.5 is currently private.** If you have access, follow the steps below. If you have the source code, you can [install from source](#install-from-source). Enable only one installation at a time.
+**Version 0.5.5 is live on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483).** Subscribing through Steam Workshop is the recommended way to play; developers can also [install from source](#install-from-source). Enable only one installation at a time.
 
 ## Host your first game
 
@@ -30,7 +30,7 @@ The mod's buttons, starter prompts and game reference text are in Simplified Chi
 
 ### Add a teammate in the lobby
 
-1. Subscribe to **我的朋友很少，我的token很多｜AI 联机队友 (MCP)** on Steam Workshop. After downloading, enable **我的朋友很少，我的token很多** under **模组管理 → 本地模组** (Mod Manager → Local Mods), then start or resume a **Normal Mode** multiplayer game as host.
+1. Subscribe to **[我的朋友很少，我的token很多｜AI 联机队友 (MCP)](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483)** on Steam Workshop. After downloading, enable **我的朋友很少，我的token很多** under **模组管理 → 本地模组** (Mod Manager → Local Mods), then start or resume a **Normal Mode** multiplayer game as host.
 2. At the top of the lobby, click **只准备，稍后手动添加** (prepare only). Once setup finishes, click **+ 添加 AI 队友 · 档案 N** (add teammate) and note the profile number. For a full party, choose **一键准备并补满 AI 队友** (prepare and fill) during setup.
 3. Open **管理队友** (manage teammates). When **加入中** (joining) changes to **待连接** (waiting for connection), the game client has joined. You still need to connect its agent.
 

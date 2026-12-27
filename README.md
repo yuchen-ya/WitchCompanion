@@ -6,7 +6,7 @@
 
 **《魔女：终末旅途》联机 Mod · Windows Steam 版 · 普通模式**
 
-**简体中文** | [English](README_EN.md) · [安装与排错](docs/workshop-install.md) · [从源码安装](#使用自己的存档) · [更新日志](CHANGELOG.md)
+**简体中文** | [English](README_EN.md) · [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483) · [安装与排错](docs/workshop-install.md) · [从源码安装](#使用自己的存档) · [更新日志](CHANGELOG.md)
 
 </div>
 
@@ -16,7 +16,7 @@
 
 ![四人队伍在地图上选择遭遇，AI 队友在左下角的「队伍交谈」里商量打法](docs/assets/map-chat.jpg)
 
-**0.5.5 的 Steam 创意工坊条目目前为私有。** 已有订阅访问权限的玩家可按下文操作。拿到源码的读者可直接[从源码安装](#使用自己的存档)。请只启用其中一个版本。
+**0.5.5 已发布至 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483)。** 推荐直接订阅工坊版；开发者或希望自行构建的读者可[从源码安装](#使用自己的存档)。请只启用其中一个版本。
 
 ## 第一次带 AI 开房
 
@@ -28,7 +28,7 @@
 
 ### 在大厅添加队友
 
-1. 在 Steam 创意工坊订阅「我的朋友很少，我的token很多｜AI 联机队友 (MCP)」，下载后到游戏内「模组管理 → 本地模组」启用「我的朋友很少，我的token很多」。进入**普通模式**，新建或继续联机房。
+1. 在 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483) 订阅「我的朋友很少，我的token很多｜AI 联机队友 (MCP)」，下载后到游戏内「模组管理 → 本地模组」启用「我的朋友很少，我的token很多」。进入**普通模式**，新建或继续联机房。
 2. 首次在大厅顶部点「只准备，稍后手动添加」。完成后点「+ 添加 AI 队友 · 档案 N」，记下档案编号。想直接补满四人队伍，可在准备时选「一键准备并补满 AI 队友」。
 3. 展开「管理队友」。当状态从「加入中」变成「待连接」，该席游戏客户端已入房，还需要连接外部智能体。
 
