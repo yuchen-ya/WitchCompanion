@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <AssemblyName>WitchCompanion.Entry</AssemblyName>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>14.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <!-- Do not embed a local PDB path in the distributed DLL. -->
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Witch;Witch.Core;AllScripts;Plugins;Mirror;Mirror.Transports;FizzySteamworks;kcp2k;Newtonsoft.Json;MemoryPack.Core;Loxodon.Framework.Obfuscation;UniTask;Unity.TextMeshPro;UnityEngine.CoreModule;UnityEngine.AudioModule;UnityEngine.IMGUIModule;UnityEngine.UIModule;UnityEngine.UI;UnityEngine.TextRenderingModule;UnityEngine.PhysicsModule;UnityEngine.InputLegacyModule;Unity.InputSystem;DOTween;com.rlabrecque.steamworks.net">
+      <HintPath>$(GameManagedDir)/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="ValidateGameReferences" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(GameManagedDir)/Witch.dll')"
+           Text="Set GameManagedDir to the game's Managed directory, or use scripts/build.ps1 -GameDirectory GAME_PATH." />
+  </Target>
+</Project>

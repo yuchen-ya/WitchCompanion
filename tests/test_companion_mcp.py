@@ -1,0 +1,1270 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["mcp==2.3.0"]
+# ///
+"""Exercise the real stdio service against an isolated pair of snapshot publishers."""
+
+import asyncio
+from functools import wraps
+import json
+import os
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+from mcp import Client, StdioServerParameters
+
+
+SERVER = Path(__file__).resolve().parents[1] / "scripts" / "companion_mcp.py"
+
+
+def with_session(test):
+    @wraps(test)
+    async def run(self):
+        params = StdioServerParameters(command=sys.executable, args=[str(SERVER), "--session", str(self.root)])
+        async with Client(params, read_timeout_seconds=10) as self.client:
+            self.sync()
+            await test(self)
+        self.assertFalse((self.root / "heartbeat.json").exists())
+    return run
+
+
+class CompanionTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        common = dict(run_id="run1", connected=True, in_battle=False, phase="lobby")
+        self.host = dict(common, seat="host", messages=[], player={"hand": []})
+        self.peer = dict(common, seat="companion", player={}, owner=None, manual=False, actions=[])
+
+    def write(self, name, data):
+        temp = self.root / f"{name}.tmp"
+        temp.write_text(json.dumps(data), encoding="utf-8")
+        target = self.root / f"{name}.json"
+        deadline = time.monotonic() + 0.5
+        while True:
+            try:
+                temp.replace(target)
+                return
+            except PermissionError as error:
+                # A Windows reader can briefly prevent replacement of the snapshot.
+                if getattr(error, "winerror", None) not in (5, 32) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
+
+    def sync(self):
+        self.write("host", self.host)
+        self.write("companion", self.peer)
+
+    async def call(self, name, **args):
+        return await self.call_as(self.client, name, **args)
+
+    async def call_as(self, client, name, **args):
+        result = await client.call_tool(name, args)
+        self.assertFalse(result.is_error, result.content)
+        return result.structured_content
+
+    async def take(self, filename="command.json"):
+        path = self.root / filename
+        async with asyncio.timeout(2):
+            while not path.exists():
+                await asyncio.sleep(0.01)
+        value = json.loads(path.read_bytes())
+        if filename in ("command.json", "host.request.json"):
+            path.unlink()
+            self.assertEqual(value["run_id"], self.peer["run_id"])
+            self.assertGreater(value["expires_ms"], time.time() * 1000)
+        return value
+
+    async def claim(self):
+        await self.call("get_state")
+        pending = asyncio.create_task(self.call("claim_seat"))
+        request = await self.take()
+        self.assertEqual(request["kind"], "claim_seat")
+        self.peer["owner"] = request["client_id"]
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="ok"))
+        state = await pending
+        self.assertEqual(state["status"], "ok")
+        self.assertTrue(state["seat_claimed"])
+        self.assertEqual((await self.take("heartbeat.json"))["client_id"], self.peer["owner"])
+        return state
+
+    def battle(self):
+        for seat in self.host, self.peer:
+            seat.update(phase="battle", in_battle=True, battle_id="b1", round=2, stage="player")
+        self.host["player"]["hand"] = [dict(instance_id="h1", definition_id="card_1", cost=0)]
+        self.peer.update(decision_id="d1", actions=[dict(kind="play_card", instance_id="a2", targets=["m1"])])
+        self.sync()
+
+    def card_sequence(self):
+        self.battle()
+        self.peer["player"].update(power=2, hand_ready=True)
+        self.peer["actions"][0].update(cost=0, required_power=0)
+        self.peer["actions"].extend([
+            dict(kind="play_card", instance_id="a3", targets=["m2", "m3"], cost=0, required_power=0),
+            dict(kind="play_card", instance_id="a4", cost=0, required_power=0),
+            dict(kind="end_turn"),
+        ])
+        self.sync()
+        return [dict(instance_id="a2", target_id="m1"), dict(instance_id="a3", target_id="m2")]
+
+    def record_card_play(self, instance_id):
+        events = self.peer.setdefault("events", [])
+        seq = len(events) + 1
+        card = dict(kind="play_card", instance_id=instance_id, round=self.peer["round"])
+        events.extend([
+            dict(card, seq=seq, event="submitted"),
+            dict(card, seq=seq + 1, event="observed", submission_seq=seq),
+        ])
+
+    @with_session
+    async def test_build_planning_can_inspect_pack_cards_and_relics(self):
+        pack_id = "cardpack_15"
+        pack = (await self.call("get_definitions", ids=[pack_id]))["definitions"][pack_id]
+        for field, kind in (("cards", "卡牌"), ("relics", "遗物")):
+            self.assertTrue(pack[field])
+            items = await self.call("get_definitions", ids=pack[field])
+            self.assertEqual(items["missing"], [])
+            for item in items["definitions"].values():
+                self.assertEqual((item["kind"], item["pack"]), (kind, pack_id))
+
+    @with_session
+    async def test_resume_uses_host_floor_with_local_resources(self):
+        self.host.update(phase="map", floor=6, player={"money": 45})
+        self.peer.update(phase="map", floor=0, player={"money": 13})
+        self.sync()
+        before = await self.call("get_state")
+        self.assertEqual(before["floor"], 6)
+        self.assertEqual(before["companion"]["money"], 13)
+        self.host["floor"] = self.peer["floor"] = 7
+        self.sync()
+        self.assertEqual((await self.call("get_state"))["floor"], 7)
+
+    @with_session
+    async def test_previous_battle_is_scoped_to_this_run(self):
+        for seat in self.peer, self.host:
+            seat.update(battle_number=2, battle_id="run1-2", in_battle=True, phase="battle")
+        self.sync()
+        self.write("battle-1-host", dict(run_id="run1", battle_id="run1-1", seat="host",
+                                       events=[dict(round=1, seq=1), dict(round=2, seq=2)]))
+        self.write("battle-1-companion", dict(run_id="old", battle_id="old-1", seat="companion",
+                                            events=[dict(round=2, seq=7)]))
+        past = await self.call("get_history", battle_number=1, round=2)
+        self.assertEqual(past["events"], [dict(round=2, seq=2, source="host")])
+        self.assertEqual(past["missing_seats"], ["companion"])
+        self.assertEqual((await self.call("get_history"))["events"], [])
+        self.assertEqual((await self.call("get_history", battle_number=3))["status"], "unavailable")
+
+        for seat in self.peer, self.host:
+            seat.update(run_id="reconnected", adventure_id="run1", resumed_battles=1)
+        self.sync()
+        restored = await self.call("get_history", battle_number=1, round=2)
+        self.assertEqual(restored["run_id"], "reconnected")
+        self.assertEqual(restored["events"], past["events"])
+        self.assertEqual(restored["missing_seats"], ["companion"])
+
+    @with_session
+    async def test_read_wait_history_and_disconnect(self):
+        tools = {t.name for t in (await self.client.list_tools()).tools}
+        self.assertIn("submit_action", tools)
+        self.assertNotIn("choose_encounter", tools)
+        self.assertGreater((await self.call("lookup_game", query="检定"))["total"], 0)
+        lookup = await self.call("lookup_game", query="careercard_2")
+        self.assertEqual(lookup["results"][0]["name"], "可食用厄运")
+        self.assertTrue(any(r["kind"] == "规则" and "整除 5" in r["Description"] for r in lookup["results"]))
+        self.battle()
+        self.peer["player"]["statuses"] = [dict(definition_id="buff_flow", stacks=4)]
+        self.host.update(actions=[dict(kind="play_card", instance_id="h1")],
+                         events=[dict(seq=1, round=1, event="submitted", elapsed_ms=200, instance_id="h1")])
+        self.sync()
+        before = await self.call("get_state")
+        self.assertNotIn("hand", before["host"])
+        self.assertNotIn("card_1", before["definitions"])
+        flow = before["definitions"]["buff_flow"]
+        self.assertEqual((flow["Type"], flow["Rarity"]), ("特性", "3"))
+        self.assertEqual(before["companion"]["statuses"][0]["stacks"], 4)
+        for _ in range(10):
+            self.assertEqual(await self.call("get_state"), before)
+        self.assertEqual({f.name for f in self.root.iterdir()}, {"companion.json", "host.json"})
+        waiter = asyncio.create_task(self.call("wait_for_change", after_revision=before["revision"], timeout_seconds=2))
+        await asyncio.sleep(0.1)
+        self.host["events"].extend([dict(seq=2, round=1, event="observed", submission_seq=1),
+                                    dict(seq=3, round=2, event="submitted", elapsed_ms=350, instance_id="h1")])
+        self.sync()
+        after = await waiter
+        self.assertFalse(after["timed_out"])
+        self.assertEqual([e["seq"] for e in after["recent_events"]], [1, 2, 3])
+        self.assertEqual([e["seq"] for e in (await self.call("get_history", round=1))["events"]], [1, 2])
+        os.utime(self.root / "host.json", (time.time() - 10,) * 2)
+        lost = await self.call("get_state")
+        self.assertIsNone(lost["host"])
+        self.assertFalse(lost["connected"])
+        self.assertEqual(lost["actions"], [])
+        self.host.update(run_id="run2", events=[])
+        self.sync()
+        self.assertFalse((await self.call("get_state"))["connected"])
+        self.assertEqual((await self.call("get_history"))["events"], [])
+
+    @with_session
+    async def test_battle_keeps_local_hand_and_build_lookup_without_teammate_draws(self):
+        self.battle()
+        hand = [dict(instance_id="a2", definition_id="card_2", cost=1, required_power=2)]
+        build = dict(deck=[dict(definition_id="card_3")], relics=[dict(definition_id="relic_35")])
+        self.peer["player"].update(hand=hand, current_build=build, starting_build=dict(deck=[]))
+        self.peer["enabled_packs"] = [dict(definition_id="cardpack_1")]
+        self.host["player"].update(hp=24, shield=6, hand_ready=True, pending_cards=0,
+                                   current_build=dict(deck=self.host["player"]["hand"]))
+        self.sync()
+        state = await self.claim()
+        self.assertEqual(state["host"], dict(hp=24, shield=6))
+        self.assertEqual(state["companion"]["hand"], hand)
+        self.assertEqual(state["companion"]["equipped_relics"], build["relics"])
+        self.assertNotIn("current_build", state["companion"])
+        self.assertNotIn("starting_build", state["companion"])
+        self.assertNotIn("card_3", state["definitions"])
+        self.assertIn("card_2", state["definitions"])
+        self.assertEqual(state["actions"], self.peer["actions"])
+        self.assertEqual(await self.call("get_build"), dict(
+            run_id="run1", seat="companion", current_build=build, starting_build=dict(deck=[]),
+            enabled_packs=self.peer["enabled_packs"]))
+        self.host["player"]["hand"].append(dict(definition_id="card_4"))
+        self.sync()
+        waiting = await self.call("wait_for_change", after_revision=state["revision"], timeout_seconds=0)
+        self.assertTrue(waiting["timed_out"])
+        self.assertEqual(waiting["revision"], state["revision"])
+        self.host["player"]["hp"] -= 1
+        self.sync()
+        self.assertEqual((await self.call("get_state"))["host"]["hp"], 23)
+
+    @with_session
+    async def test_private_card_events_stay_private_in_live_and_archived_history(self):
+        self.battle()
+        hidden = dict(definition_id="card_1", card_id="hidden-card", instance_id="hidden-instance")
+        events = [dict(hidden, seq=1, event="overclock", power_delta=1), dict(hidden, seq=2, event="burned")]
+        for side in (self.host, self.peer):
+            side.update(events=events, battle_number=2)
+            self.write(f"battle-1-{side['seat']}", dict(side, battle_id="run1-1"))
+        self.sync()
+        state = await self.call("get_state")
+        for log in (state["recent_events"], (await self.call("get_history"))["events"],
+                    (await self.call("get_history", battle_number=1))["events"]):
+            self.assertEqual([e for e in log if e["source"] == "host"], [
+                dict(source="host", seq=1, event="overclock", power_delta=1),
+                dict(source="host", seq=2, event="burned")])
+            self.assertEqual([e for e in log if e["source"] == "companion"],
+                             [dict(e, source="companion") for e in events])
+
+    @with_session
+    async def test_finish_event_while_other_seat_joins_battle(self):
+        self.host.update(in_battle=True, phase="battle", stage="joining", battle_id="run1-1")
+        end = dict(kind="choose_option", instance_id="-24")
+        self.peer.update(phase="event", decision_id="event", actions=[end])
+        self.sync()
+        state = await self.claim()
+        self.assertFalse(state["synced"])
+        self.assertIsNone(state["host"])
+        self.assertNotIn("messages", state)
+        self.assertEqual((await self.call("send_message", text="等待"))["status"], "rejected")
+        self.assertEqual(state["actions"], [end])
+        pending = asyncio.create_task(self.call("submit_action", decision_id="event", action=end))
+        request = await self.take()
+        self.assertEqual(request["kind"], "choose_option")
+        self.peer.update(phase="adventure", actions=[], waiting_for_team=True)
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        reply = await pending
+        self.assertEqual(reply["status"], "submitted")
+        self.assertTrue(reply["waiting_for_team"])
+        self.assertEqual(reply["actions"], [])
+        self.assertIsNone(reply["host"])
+        self.host["connected"] = False
+        self.sync()
+        self.assertFalse((await self.call("get_state"))["connected"])
+
+    @with_session
+    async def test_restart_requires_explicit_consent_in_same_battle(self):
+        self.battle()
+        consent = dict(kind="consent_restart")
+        end_turn = dict(kind="end_turn")
+        self.peer.update(actions=[end_turn, consent])
+        self.sync()
+        self.assertEqual((await self.claim())["actions"], [end_turn])
+        self.host.update(restart_requested=True, battle_id="previous-fight")
+        self.sync()
+        other = await self.call("get_state")
+        self.assertNotIn("restart_requested", other)
+        self.assertEqual(other["actions"], [end_turn])
+        self.host.update(battle_id="b1")
+        self.sync()
+        current = await self.call("get_state")
+        self.assertTrue(current["restart_requested"])
+        self.assertEqual(current["actions"], [end_turn, consent])
+        self.assertFalse((self.root / "command.json").exists())
+
+        self.host["restart_requested"] = False
+        self.sync()
+        denied = await self.call("submit_action", decision_id="d1", action=consent)
+        self.assertEqual(denied["status"], "rejected")
+        self.assertFalse((self.root / "command.json").exists())
+        self.host["restart_requested"] = True
+        self.sync()
+        pending = asyncio.create_task(self.call("submit_action", decision_id="d1", action=consent))
+        request = await self.take()
+        self.assertEqual(request["kind"], "consent_restart")
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        self.assertEqual((await pending)["status"], "submitted")
+        self.assertEqual((await self.call("submit_action", decision_id="d1", action=consent))["status"], "stale")
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_emote_without_chat_or_consuming_battle_decision(self):
+        self.battle()
+        self.peer["emotes"] = [dict(instance_id="wave", name="挥手")]
+        self.sync()
+        self.assertEqual((await self.call("get_state"))["emotes"], [])
+        wave = dict(instance_id="wave")
+        self.assertEqual((await self.call("send_emote", emote=wave))["status"], "rejected")
+        state = await self.claim()
+        self.assertEqual(state["emotes"], self.peer["emotes"])
+        invalid = await self.client.call_tool("send_emote", {"emote": wave | {"text": "进攻"}})
+        self.assertTrue(invalid.is_error)
+        self.assertEqual((await self.call("send_emote", emote=dict(instance_id="unlisted")))["status"], "stale")
+        pending = asyncio.create_task(self.call("send_emote", emote=wave))
+        request = await self.take()
+        self.assertEqual(request["kind"], "send_emote")
+        self.assertNotIn("text", request)
+        self.peer.update(emotes=[], recent_emotes=[dict(source="companion", name="挥手", seq=1)])
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        after = await pending
+        self.assertEqual(after["recent_emotes"], self.peer["recent_emotes"])
+        self.assertEqual(after["decision_id"], state["decision_id"])
+        self.assertNotIn("messages", after)
+        self.assertEqual((await self.call("send_message", text="进攻"))["status"], "rejected")
+        self.assertEqual((await self.call("send_emote", emote=wave))["status"], "stale")
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_chat_and_takeover(self):
+        state = await self.claim()
+        pending = asyncio.create_task(self.call("send_message", text="接下来怎么分工？"))
+        request = await self.take()
+        self.assertEqual(request["text"], "接下来怎么分工？")
+        self.host["messages"].append(dict(seq=1, source="companion", text=request["text"]))
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="ok"))
+        self.assertEqual((await pending)["status"], "ok")
+        wait = await self.call("wait_for_change", after_revision=state["revision"], timeout_seconds=0.15)
+        self.assertTrue(wait["timed_out"])
+        self.host["floor"] = 1
+        self.sync()
+        filtered = await self.call("wait_for_change", after_revision=state["revision"], timeout_seconds=0,
+                                   until_decision=True)
+        self.assertTrue(filtered["timed_out"])
+        self.assertGreater(filtered["revision"], state["revision"])
+        self.host["messages"].append(dict(seq=2, source="host", text="我来防御"))
+        self.sync()
+        incoming = await self.call("wait_for_change", after_revision=filtered["revision"], timeout_seconds=0,
+                                   until_decision=True)
+        self.assertFalse(incoming["timed_out"])
+        self.assertEqual(incoming["messages"][-1], self.host["messages"][-1])
+        for _ in range(2):
+            chat = await self.call("wait_for_change", after_revision=state["revision"], timeout_seconds=0)
+            self.assertFalse(chat["timed_out"])
+            self.assertEqual(chat["messages"], self.host["messages"])
+        self.host.update(in_battle=True)
+        self.sync()
+        self.assertEqual((await self.call("send_message", text="迟到"))["status"], "rejected")
+        self.battle()
+        self.assertNotIn("messages", await self.call("send_message", text="战斗中"))
+        self.peer.update(manual=True, owner=None)
+        self.sync()
+        self.assertFalse((await self.call("get_state"))["seat_available"])
+        self.assertEqual((await self.call("claim_seat"))["status"], "rejected")
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_only_own_offer_once_and_release(self):
+        self.battle()
+        await self.claim()
+        card = dict(kind="play_card", instance_id="a2", target_id="m1")
+        for change, status in [({"instance_id": "h1"}, "rejected"), ({"target_id": "gone"}, "stale")]:
+            response = await self.call("submit_action", decision_id="d1", action=card | change)
+            self.assertEqual(response["status"], status)
+        invalid = await self.client.call_tool("submit_action", {"decision_id": "d1", "action": card | {"text": "!"}})
+        self.assertTrue(invalid.is_error)
+        self.assertFalse((self.root / "command.json").exists())
+        pending = asyncio.create_task(self.call("submit_action", decision_id="d1", action=card))
+        request = await self.take()
+        self.assertEqual({k: request[k] for k in card}, card)
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        self.assertEqual((await pending)["status"], "submitted")
+        self.assertEqual((await self.call("submit_action", decision_id="d1", action=card))["status"], "stale")
+        self.assertFalse((self.root / "command.json").exists())
+        self.peer.update(decision_id="d2", actions=[dict(kind="choose_cards", min=2, max=2, instance_ids=["a", "b"])])
+        self.sync()
+        failed = await self.call("submit_action", decision_id="d2", action=dict(kind="choose_cards", instance_ids=["a", "a"]))
+        self.assertEqual(failed["status"], "rejected")
+        pending = asyncio.create_task(self.call("release_seat"))
+        request = await self.take()
+        self.assertEqual(request["kind"], "release_seat")
+        self.peer.update(owner=None)
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="ok"))
+        self.assertFalse((await pending)["seat_claimed"])
+        self.assertFalse((self.root / "heartbeat.json").exists())
+
+    @with_session
+    async def test_card_ending_own_turn_does_not_wait_for_other_player(self):
+        self.battle()
+        await self.claim()
+        play = dict(kind="play_card", instance_id="a2", target_id="m1")
+        pending = asyncio.create_task(self.call("submit_action", decision_id="d1", action=play))
+        request = await self.take()
+        self.record_card_play("a2")
+        self.peer.update(decision_id=None, actions=[])
+        self.peer["player"]["ended"] = True
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        # The stage is still 'player' because the host is playing.
+        result = await asyncio.wait_for(pending, timeout=1)
+        self.assertEqual(result["status"], "submitted")
+        self.assertTrue(result["companion"]["ended"])
+        self.assertFalse(result["decision_ready"])
+
+    @with_session
+    async def test_submit_action_returns_newly_drawn_candidate(self):
+        self.battle()
+        self.peer["player"]["hand_ready"] = True
+        self.sync()
+        self.assertTrue((await self.claim())["decision_ready"])
+        play = dict(kind="play_card", instance_id="a2", target_id="m1")
+        pending = asyncio.create_task(self.call("submit_action", decision_id="d1", action=play))
+        request = await self.take()
+        self.assertEqual((request["kind"], request["instance_id"]), ("play_card", "a2"))
+        self.record_card_play("a2")
+        end_turn = dict(kind="end_turn")
+        self.peer.update(decision_id="drawing", actions=[end_turn])
+        self.peer["player"]["hand_ready"] = False
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+
+        # The snapshot can already offer end turn while a drawn card is still opening.
+        await asyncio.sleep(0.15)
+        drawn = dict(kind="play_card", instance_id="drawn", targets=["m1"])
+        self.peer.update(decision_id="drawn", actions=[drawn, end_turn])
+        self.peer["player"]["hand_ready"] = True
+        self.sync()
+        result = await pending
+        self.assertEqual((result["status"], result["request_id"]), ("submitted", request["request_id"]))
+        self.assertTrue(result["decision_ready"])
+        self.assertEqual((result["decision_id"], result["actions"]), ("drawn", [drawn, end_turn]))
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_submit_action_wait_timeout_preserves_receipt(self):
+        self.battle()
+        await self.claim()
+        play = dict(kind="play_card", instance_id="a2", target_id="m1")
+        pending = asyncio.create_task(self.call("submit_action", decision_id="d1", action=play, wait_ms=20))
+        request = await self.take()
+        self.assertEqual((request["kind"], request["instance_id"]), ("play_card", "a2"))
+        self.record_card_play("a2")
+        end_turn = dict(kind="end_turn")
+        self.peer.update(decision_id="drawing", actions=[end_turn])
+        self.peer["player"]["hand_ready"] = False
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+
+        result = await pending
+        self.assertEqual((result["status"], result["request_id"]), ("submitted", request["request_id"]))
+        self.assertFalse(result["decision_ready"])
+        self.assertEqual((result["decision_id"], result["actions"]), ("drawing", [end_turn]))
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_submit_cards_in_order_and_reject_concurrent_action(self):
+        cards = self.card_sequence()
+        cards.insert(1, dict(instance_id="a4"))
+        _, attack, guard, end_turn = self.peer["actions"]
+        remaining_offers = ([attack, guard, end_turn], [attack, end_turn], [end_turn])
+        await self.claim()
+        pending = asyncio.create_task(self.call("submit_cards", decision_id="d1", cards=cards))
+        for number, (card, remaining) in enumerate(zip(cards, remaining_offers, strict=True), 1):
+            command = await self.take()
+            self.assertEqual(command["kind"], "play_card")
+            self.assertEqual(command["decision_id"], f"d{number}")
+            self.assertEqual(command["instance_id"], card["instance_id"])
+            self.assertEqual(command.get("target_id"), card.get("target_id"))
+            next_decision = f"d{number + 1}"
+            self.peer.update(decision_id=next_decision, actions=remaining)
+            self.sync()
+            self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+            if number == 1:
+                concurrent = await self.call("submit_action", decision_id=next_decision, action=end_turn)
+                self.assertEqual(concurrent["status"], "rejected")
+                self.assertFalse((self.root / "command.json").exists())
+            if number < len(cards):
+                self.record_card_play(card["instance_id"])
+                self.sync()
+
+        result = await pending
+        self.assertEqual(result["status"], "submitted")
+        self.assertEqual(result["submitted_count"], 3)
+        self.assertEqual(len(result["receipts"]), 3)
+        self.assertEqual((result["decision_id"], result["actions"]), ("d4", [end_turn]))
+        replay = await self.call("submit_cards", decision_id="d1", cards=cards)
+        self.assertEqual((replay["status"], replay["submitted_count"], replay["receipts"]), ("stale", 0, []))
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_submit_cards_returns_candidate_after_final_draw(self):
+        cards = self.card_sequence()
+        await self.claim()
+        pending = asyncio.create_task(self.call("submit_cards", decision_id="d1", cards=cards))
+        first = await self.take()
+        self.assertEqual((first["decision_id"], first["instance_id"]), ("d1", "a2"))
+        self.record_card_play("a2")
+        self.peer.update(decision_id="d2", actions=self.peer["actions"][1:])
+        self.sync()
+        self.write("ack", dict(request_id=first["request_id"], status="submitted"))
+
+        last = await self.take()
+        self.assertEqual((last["decision_id"], last["instance_id"]), ("d2", "a3"))
+        self.record_card_play("a3")
+        end_turn = dict(kind="end_turn")
+        self.peer.update(decision_id="drawing", actions=[end_turn])
+        self.peer["player"]["hand_ready"] = False
+        self.sync()
+        self.write("ack", dict(request_id=last["request_id"], status="submitted"))
+
+        await asyncio.sleep(0.15)
+        drawn = dict(kind="play_card", instance_id="drawn", targets=["m1"])
+        self.peer.update(decision_id="drawn", actions=[drawn, end_turn])
+        self.peer["player"]["hand_ready"] = True
+        self.sync()
+        result = await pending
+        self.assertEqual((result["status"], result["submitted_count"]), ("submitted", 2))
+        self.assertEqual([r["request_id"] for r in result["receipts"]], [first["request_id"], last["request_id"]])
+        self.assertTrue(result["decision_ready"])
+        self.assertEqual((result["decision_id"], result["actions"]), ("drawn", [drawn, end_turn]))
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_submit_cards_waits_for_draw_and_stops_on_uncertain_receipt(self):
+        cards = self.card_sequence() + [dict(instance_id="a4")]
+        await self.claim()
+        pending = asyncio.create_task(self.call("submit_cards", decision_id="d1", cards=cards))
+        first = await self.take()
+        self.record_card_play("a2")
+        self.peer.update(decision_id="drawing", actions=self.peer["actions"][1:])
+        self.peer["player"].update(hand_ready=False, hand=[dict(instance_id="new")])
+        self.sync()
+        self.write("ack", dict(request_id=first["request_id"], status="submitted"))
+        # One native poll later, the new card is finally clickable.
+        await asyncio.sleep(0.18)
+        self.peer["player"]["hand_ready"] = True
+        self.peer.update(decision_id="ready", animating=True)
+        self.peer["actions"].append(dict(kind="play_card", instance_id="new"))
+        self.sync()
+        second = await self.take()
+        self.assertEqual((second["decision_id"], second["instance_id"]), ("ready", "a3"))
+        self.write("ack", dict(request_id=second["request_id"], status="unconfirmed"))
+        result = await pending
+        self.assertEqual((result["status"], result["submitted_count"]), ("partial", 1))
+        self.assertEqual([r["status"] for r in result["receipts"]], ["submitted", "unconfirmed"])
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_submit_cards_preflights_every_card(self):
+        first, second = self.card_sequence()
+        await self.claim()
+        for card, status in [
+            (dict(instance_id="h1"), "rejected"),
+            (dict(instance_id="a3"), "rejected"),
+            (second | {"target_id": "gone"}, "stale"),
+        ]:
+            with self.subTest(card=card):
+                result = await self.call("submit_cards", decision_id="d1", cards=[first, card])
+                self.assertEqual((result["status"], result["submitted_count"], result["receipts"]), (status, 0, []))
+                self.assertTrue(result["reason"])
+                self.assertEqual(result["decision_id"], "d1")
+                self.assertFalse((self.root / "command.json").exists())
+
+        for context in (dict(battle_id=None), dict(round=None), dict(stage="enemy")):
+            with self.subTest(context=context):
+                self.write("host", self.host | context)
+                self.write("companion", self.peer | context)
+                result = await self.call("submit_cards", decision_id="d1", cards=[first, second])
+                self.assertIn(result["status"], ("stale", "rejected"))
+                self.assertEqual((result["submitted_count"], result["receipts"]), (0, []))
+                self.assertTrue(result["reason"])
+                self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_submit_cards_stops_when_next_play_changes(self):
+        cards = self.card_sequence()
+        initial_actions = self.peer["actions"]
+        attack = initial_actions[1]
+        await self.claim()
+        changed_windows = {
+            "cost": dict(actions=[attack | {"cost": 1, "required_power": 1}]),
+            "target": dict(actions=[attack | {"targets": ["m3"]}]),
+            "burn": dict(selection="Burn", actions=[dict(kind="choose_cards", selection_type="Burn", min=1,
+                                                          max=1, selected_ids=[], instance_ids=["a3"])]),
+            "round": dict(round=3),
+        }
+        for case, changes in changed_windows.items():
+            with self.subTest(case=case):
+                decision = f"{case}-before"
+                self.peer.update(round=2, decision_id=decision, actions=initial_actions)
+                self.peer.pop("selection", None)
+                self.host["round"] = 2
+                self.sync()
+                pending = asyncio.create_task(self.call("submit_cards", decision_id=decision, cards=cards))
+                command = await self.take()
+                self.assertEqual((command["kind"], command["instance_id"]), ("play_card", "a2"))
+                self.record_card_play("a2")
+                self.peer.update({"decision_id": f"{case}-after", "actions": [attack]} | changes)
+                self.host["round"] = self.peer["round"]
+                self.sync()
+                self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+                result = await pending
+                self.assertEqual(result["status"], "partial")
+                self.assertEqual(result["submitted_count"], 1)
+                self.assertEqual(len(result["receipts"]), 1)
+                self.assertTrue(result["reason"])
+                self.assertEqual(result["decision_id"], self.peer["decision_id"])
+                self.assertEqual(result["actions"], self.peer["actions"])
+                self.assertEqual(result["round"], self.peer["round"])
+                self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_submit_cards_requires_fresh_same_seat_observation(self):
+        cards = self.card_sequence()
+        self.record_card_play("a2")
+        await self.claim()
+        pending = asyncio.create_task(self.call("submit_cards", decision_id="d1", cards=cards))
+        command = await self.take()
+        self.assertEqual(command["instance_id"], "a2")
+        self.record_card_play("a2")
+        submission, observation = self.peer["events"][-2:]
+        self.host["events"] = [submission.copy(), observation.copy()]
+        observation["submission_seq"] = 1
+        self.peer.update(decision_id="d2", actions=self.peer["actions"][1:])
+        self.sync()
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        result = await pending
+        self.assertEqual((result["status"], result["submitted_count"], len(result["receipts"])), ("partial", 1, 1))
+        self.assertTrue(result["reason"])
+        self.assertEqual(result["decision_id"], "d2")
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_submit_cards_never_reuses_a_decision(self):
+        cards = self.card_sequence()
+        await self.claim()
+        pending = asyncio.create_task(self.call("submit_cards", decision_id="d1", cards=cards))
+        command = await self.take()
+        self.assertEqual((command["decision_id"], command["instance_id"]), ("d1", "a2"))
+        self.record_card_play("a2")
+        self.peer["actions"] = self.peer["actions"][1:]
+        self.sync()
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        result = await pending
+        self.assertEqual((result["status"], result["submitted_count"], len(result["receipts"])), ("partial", 1, 1))
+        self.assertTrue(result["reason"])
+        self.assertIsNone(result["decision_id"])
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_overclock_is_a_separate_targeted_attempt(self):
+        self.battle()
+        card = dict(instance_id="a2", targets=["m1", "m2"], required_power=2, cost=2)
+        offer = dict(card, kind="overclock", source="relic_35", overclock_count=0, base_hp_cost=1, power_gain=1)
+        self.peer.update(player=dict(hp=10, power=0, hand=[card]), actions=[offer])
+        state = await self.claim()
+        self.assertEqual(state["actions"], [offer])
+        attempt = dict(kind="overclock", instance_id="a2", target_id="m2")
+        play = attempt | {"kind": "play_card"}
+        for action, status in [
+            (play, "rejected"), (dict(kind="overclock", instance_id="a2"), "rejected"),
+            (attempt | {"instance_id": "h1"}, "rejected"), (attempt | {"target_id": "gone"}, "stale"),
+        ]:
+            result = await self.call("submit_action", decision_id="d1", action=action)
+            self.assertEqual(result["status"], status)
+
+        self.peer["player"].update(power=1, hp=9)
+        offer.update(overclock_count=1, base_hp_cost=4)
+        self.peer["decision_id"] = "d2"
+        self.sync()
+        stale = await self.call("submit_action", decision_id="d1", action=attempt)
+        self.assertEqual(stale["status"], "stale")
+        self.assertEqual(stale["actions"], [offer])
+        self.assertFalse((self.root / "command.json").exists())
+
+        pending = asyncio.create_task(self.call("submit_action", decision_id="d2", action=attempt))
+        request = await self.take()
+        self.assertEqual({k: request[k] for k in attempt}, attempt)
+        self.peer["player"].update(power=2, hp=5)
+        self.peer.update(decision_id="d3", actions=[dict(card, kind="play_card")])
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        after = await pending
+        self.assertEqual(after["status"], "submitted")
+        self.assertEqual(after["actions"], self.peer["actions"])
+        self.assertEqual((await self.call("submit_action", decision_id="d2", action=attempt))["status"], "stale")
+        self.assertEqual((await self.call("submit_action", decision_id="d3", action=attempt))["status"], "rejected")
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_sell_card_uses_current_local_offer_and_price(self):
+        sale = dict(kind="sell_card", instance_id="reserve-1", price=0)
+        offer = sale | {"zone": "reserve", "definition_id": "card_1", "seal": "ench_1"}
+        self.peer.update(phase="shop", decision_id="sell", actions=[offer])
+        self.host.update(phase="shop", actions=[offer | {"instance_id": "host-card", "zone": "deck"}])
+        self.sync()
+        await self.call("get_state")
+        unclaimed = await self.call("submit_action", decision_id="sell", action=sale)
+        self.assertEqual(unclaimed["status"], "rejected")
+        state = await self.claim()
+        self.assertEqual(state["actions"], [offer])
+
+        for action, status in (
+            (sale | {"instance_id": "host-card"}, "rejected"),
+            (dict(kind="sell_card", instance_id=sale["instance_id"]), "stale"),
+            (sale | {"price": 32}, "stale"),
+        ):
+            with self.subTest(action=action):
+                result = await self.call("submit_action", decision_id="sell", action=action)
+                self.assertEqual(result["status"], status)
+        invalid = await self.client.call_tool("submit_action", {"decision_id": "sell", "action": sale | {"zone": "reserve"}})
+        self.assertTrue(invalid.is_error)
+        self.assertFalse((self.root / "command.json").exists())
+
+        pending = asyncio.create_task(self.call("submit_action", decision_id="sell", action=sale))
+        command = await self.take()
+        self.assertEqual({key: command[key] for key in sale}, sale)
+        self.assertEqual(command["decision_id"], "sell")
+        self.assertNotIn("zone", command)
+        self.peer.update(decision_id="after-sale", actions=[dict(kind="leave_shop")])
+        self.sync()
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        result = await pending
+        self.assertEqual(result["status"], "submitted")
+        self.assertEqual(result["actions"], self.peer["actions"])
+        for decision, status in (("sell", "stale"), ("after-sale", "rejected")):
+            replay = await self.call("submit_action", decision_id=decision, action=sale)
+            self.assertEqual(replay["status"], status)
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_sell_card_requires_a_nonbattle_shop_or_its_deck_panel(self):
+        sale = dict(kind="sell_card", instance_id="deck-1", price=10)
+        offer = sale | {"zone": "deck", "definition_id": "card_1"}
+        await self.claim()
+        for phase, battle in (("map", False), ("shop", True)):
+            with self.subTest(phase=phase, in_battle=battle):
+                self.peer.update(phase=phase, in_battle=battle, decision_id="sell", actions=[offer])
+                self.sync()
+                result = await self.call("submit_action", decision_id="sell", action=sale)
+                self.assertEqual(result["status"], "rejected")
+                self.assertFalse(result["actions"])
+                self.assertFalse((self.root / "command.json").exists())
+
+        self.peer.update(phase="deck", in_battle=False)
+        self.sync()
+        pending = asyncio.create_task(self.call("submit_action", decision_id="sell", action=sale))
+        command = await self.take()
+        self.assertEqual({key: command[key] for key in sale}, sale)
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        self.assertEqual((await pending)["status"], "submitted")
+
+    @with_session
+    async def test_decompose_card_uses_current_deck_offer_and_fee(self):
+        card = dict(instance_id="reserve-1", definition_id="card_1")
+        remove = dict(kind="decompose_card", instance_id=card["instance_id"], price=22)
+        offer = remove | {"definition_id": card["definition_id"], "zone": "reserve"}
+        self.peer.update(phase="shop", decision_id="remove", actions=[offer],
+                         player=dict(money=22, current_build=dict(deck=[], reserve=[card])))
+        state = await self.claim()
+        self.assertFalse(state["actions"])
+        blocked = await self.call("submit_action", decision_id="remove", action=remove)
+        self.assertEqual(blocked["status"], "rejected")
+        self.assertFalse((self.root / "command.json").exists())
+
+        self.peer.update(phase="deck", decision_id="deck-remove")
+        self.sync()
+        for decision, action, status in (
+            ("remove", remove, "stale"),
+            ("deck-remove", dict(kind="decompose_card", instance_id=card["instance_id"]), "stale"),
+            ("deck-remove", remove | {"price": 20}, "stale"),
+            ("deck-remove", remove | {"instance_id": "other-card"}, "rejected"),
+        ):
+            with self.subTest(decision=decision, action=action):
+                response = await self.call("submit_action", decision_id=decision, action=action)
+                self.assertEqual(response["status"], status)
+        self.assertFalse((self.root / "command.json").exists())
+
+        pending = asyncio.create_task(self.call("submit_action", decision_id="deck-remove", action=remove))
+        command = await self.take()
+        self.assertEqual({key: command[key] for key in remove}, remove)
+        self.assertNotIn("zone", command)
+        self.peer["player"].update(money=0, current_build=dict(deck=[], reserve=[]))
+        self.peer.update(decision_id="after-remove", actions=[dict(kind="close_deck")])
+        self.sync()
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        result = await pending
+        self.assertEqual(result["status"], "submitted")
+        self.assertEqual(result["companion"]["money"], 0)
+        self.assertEqual(result["companion"]["current_build"]["reserve"], [])
+        replay = await self.call("submit_action", decision_id="deck-remove", action=remove)
+        self.assertEqual(replay["status"], "stale")
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_camp_food_storage_and_order(self):
+        food = dict(kind="eat_food", instance_id="cake", hp_gain=8, max_hp_gain=8)
+        self.peer.update(phase="rest", decision_id="meal", actions=[food, dict(kind="open_warehouse")])
+        self.sync()
+        self.assertEqual((await self.claim())["actions"][0], food)
+        pending = asyncio.create_task(self.call("submit_action", decision_id="meal",
+                                                action=dict(kind="eat_food", instance_id="cake")))
+        command = await self.take()
+        self.assertEqual(command["instance_id"], "cake")
+        self.assertNotIn("hp_gain", command)
+        self.peer.update(decision_id="after-meal", actions=[dict(kind="open_warehouse")])
+        self.sync()
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        self.assertEqual((await pending)["status"], "submitted")
+
+        take = dict(kind="take_shared_card", instance_id="card-a")
+        self.peer.update(phase="warehouse", decision_id="stock", warehouse=dict(take_cards_left=1),
+                         actions=[take, dict(kind="share_relic", instance_id="r1")])
+        self.sync()
+        state = await self.call("get_state")
+        self.assertEqual(state["warehouse"]["take_cards_left"], 1)
+        self.assertEqual(state["actions"], self.peer["actions"])
+        self.peer.update(decision_id="taken-by-teammate", actions=[dict(kind="close_warehouse")])
+        self.sync()
+        lost = await self.call("submit_action", decision_id="stock", action=take)
+        self.assertEqual(lost["status"], "stale")
+
+        order = dict(kind="reorder_relics", instance_ids=["r1", "r2", "r3"])
+        self.peer.pop("warehouse")
+        self.peer.update(phase="relics", decision_id="order", private_storage=dict(card_taken=True),
+                         actions=[order, dict(kind="take_private_relic", instance_id="stored")])
+        self.sync()
+        state = await self.call("get_state")
+        self.assertTrue(state["private_storage"]["card_taken"])
+        self.assertEqual(state["actions"], self.peer["actions"])
+        for ids in (["r1", "r2"], ["r2", "r2", "r1"], ["r1", "r2", "stored"], order["instance_ids"]):
+            result = await self.call("submit_action", decision_id="order", action=order | dict(instance_ids=ids))
+            self.assertEqual(result["status"], "rejected")
+        self.assertFalse((self.root / "command.json").exists())
+        ids = ["r3", "r1", "r2"]
+        pending = asyncio.create_task(self.call("submit_action", decision_id="order",
+                                                action=order | dict(instance_ids=ids)))
+        command = await self.take()
+        self.assertEqual(command["instance_ids"], ids)
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        self.assertEqual((await pending)["status"], "submitted")
+
+    @with_session
+    async def test_sell_relic_uses_current_local_offer_and_valid_phase(self):
+        sale = dict(kind="sell_relic", instance_id="relic-1", price=70)
+        offer = sale | {"zone": "unequipped", "definition_id": "relic_35", "expected_gain": 70}
+        await self.claim()
+        for phase, in_battle in (("deck", False), ("shop", True)):
+            with self.subTest(phase=phase, in_battle=in_battle):
+                self.peer.update(phase=phase, in_battle=in_battle, decision_id="relic-sale", actions=[offer])
+                self.sync()
+                response = await self.call("submit_action", decision_id="relic-sale", action=sale)
+                self.assertEqual(response["status"], "rejected")
+                self.assertFalse(response["actions"])
+
+        for phase in ("map", "shop", "relics"):
+            with self.subTest(phase=phase):
+                self.peer.update(phase=phase, in_battle=False)
+                self.sync()
+                state = await self.call("get_state")
+                self.assertEqual(state["actions"], [offer])
+        for action, status in (
+            (dict(kind="sell_relic", instance_id=sale["instance_id"]), "stale"),
+            (sale | {"price": 69}, "stale"),
+            (sale | {"instance_id": "other-relic"}, "rejected"),
+        ):
+            response = await self.call("submit_action", decision_id="relic-sale", action=action)
+            self.assertEqual(response["status"], status)
+        self.assertFalse((self.root / "command.json").exists())
+
+        pending = asyncio.create_task(self.call("submit_action", decision_id="relic-sale", action=sale))
+        command = await self.take()
+        self.assertEqual({key: command[key] for key in sale}, sale)
+        self.assertNotIn("zone", command)
+        self.peer.update(decision_id="after-sale", actions=[dict(kind="close_relics")])
+        self.sync()
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        self.assertEqual((await pending)["status"], "submitted")
+
+    @with_session
+    async def test_price_and_unconfirmed_purchase(self):
+        self.peer.update(phase="shop", decision_id="d3", actions=[dict(kind="buy", instance_id="offer", price=32)])
+        await self.claim()
+        buy = dict(kind="buy", instance_id="offer", price=31)
+        stale = await self.call("submit_action", decision_id="d3", action=buy)
+        self.assertEqual(stale["status"], "stale")
+        buy["price"] = 32
+        pending = asyncio.create_task(self.call("submit_action", decision_id="d3", action=buy))
+        request = await self.take()
+        self.assertEqual(request["price"], 32)
+        self.write("ack", dict(request_id="other", status="submitted"))
+        self.assertEqual((await pending)["status"], "unconfirmed")
+        self.assertEqual((await self.call("submit_action", decision_id="d3", action=buy))["status"], "stale")
+        self.assertFalse((self.root / "command.json").exists())
+
+    async def test_decision_survives_only_definite_publication_failure(self):
+        # Inject filesystem faults in the bridge process, using real snapshots and an actual inbox.
+        with patch.object(sys, "path", [str(SERVER.parent), *sys.path]):
+            from companion_bridge import CompanionBridge
+
+        bridge = CompanionBridge(self.root, {})
+        self.peer.update(owner=bridge.client_id)
+        self.battle()
+        bridge.view()
+        action = dict(kind="play_card", decision_id="d1", instance_id="a2", target_id="m1")
+        for operation in ("pathlib.Path.write_text", "os.link"):
+            with patch(operation, side_effect=PermissionError()), self.assertLogs(level="WARNING"):
+                denied = await bridge.request(**action)
+            self.assertEqual((denied["status"], denied["decision_id"]), ("rejected", "d1"))
+            self.assertFalse(bridge.command.exists())
+
+        with patch.object(Path, "unlink", side_effect=PermissionError()), self.assertLogs(level="WARNING"):
+            pending = asyncio.create_task(bridge.request(**action))
+            async with asyncio.timeout(1):
+                while not bridge.command.exists():
+                    await asyncio.sleep(0.01)
+            command = json.loads(bridge.command.read_bytes())
+            self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+            self.assertEqual((await pending)["status"], "submitted")
+        bridge.command.unlink()
+        self.assertEqual((await bridge.request(**action))["status"], "stale")
+        self.assertFalse(bridge.command.exists())
+
+        self.peer.update(decision_id="d2")
+        self.sync()
+        action["decision_id"] = "d2"
+        with patch("os.link", side_effect=OSError("unknown result")), self.assertLogs(level="WARNING"):
+            unknown = await bridge.request(**action)
+        self.assertEqual(unknown["status"], "unconfirmed")
+        self.assertEqual((await bridge.request(**action))["status"], "stale")
+        self.assertFalse(bridge.command.exists())
+
+    @with_session
+    async def test_isolated_host_control(self):
+        params = StdioServerParameters(command=sys.executable, args=[str(SERVER), "--session", str(self.root),
+                                                                     "--seat", "host"])
+        async with Client(params, read_timeout_seconds=10) as host_client:
+            async def host(name, **args):
+                return await self.call_as(host_client, name, **args)
+
+            encounter = dict(kind="choose_encounter", instance_id="room")
+            self.host.update(manual=False, decision_id="host-map", phase="map", shop={"items": ["host-only"]},
+                             actions=[encounter | {"targets": ["Node1", "Node4"]}])
+            self.peer.update(decision_id="peer-map", phase="map", actions=[dict(kind="map_ready")])
+            self.sync()
+            self.assertFalse((await host("get_state"))["seat_available"])
+            self.assertEqual((await host("claim_seat"))["reason"], "host_debug_disabled")
+            self.host.update(debug_control=True, manual=True)
+            self.sync()
+            self.assertEqual((await host("claim_seat"))["status"], "rejected")
+            self.assertFalse((self.root / "host.request.json").exists())
+
+            self.host.update(manual=False)
+            self.sync()
+            peer = await self.claim()
+            self.assertEqual(peer["seat"], "companion")
+            self.assertNotIn("shop", peer)
+            self.assertEqual(peer["actions"], [dict(kind="map_ready")])
+            peer_schema = next(tool.input_schema for tool in (await self.client.list_tools()).tools
+                               if tool.name == "submit_action")
+            self.assertNotIn("choose_encounter", json.dumps(peer_schema))
+            self.assertTrue((await host("get_state"))["seat_available"])
+            pending = asyncio.create_task(host("claim_seat"))
+            claim = await self.take("host.request.json")
+            self.assertNotEqual(claim["client_id"], self.peer["owner"])
+            self.host["owner"] = claim["client_id"]
+            self.sync()
+            self.write("host.response", dict(request_id=claim["request_id"], status="ok"))
+            here = await pending
+            self.assertEqual(here["seat"], "host")
+            self.assertTrue(here["seat_claimed"])
+            self.assertEqual(here["actions"], self.host["actions"])
+            self.assertEqual((await self.take("host.heartbeat.json"))["client_id"], self.host["owner"])
+
+            send = asyncio.create_task(host("send_message", text="准备好了吗？"))
+            message = await self.take("host.request.json")
+            self.host["messages"].append(dict(source="host", seq=1, text=message["text"]))
+            self.sync()
+            self.write("host.response", dict(request_id=message["request_id"], status="ok"))
+            self.assertEqual((await send)["revision"], here["revision"])
+            self.assertEqual((await self.call("get_state"))["messages"], self.host["messages"])
+            self.host["messages"].append(dict(source="host", seq=2, text="等等我", manual_input=True))
+            self.sync()
+            typed = await host("wait_for_change", after_revision=here["revision"], timeout_seconds=1)
+            self.assertFalse(typed["timed_out"])
+            self.assertEqual(typed["messages"][-1]["text"], "等等我")
+            self.host["messages"].append(dict(source="companion", seq=3, text="好了"))
+            self.sync()
+            self.assertFalse((await host("wait_for_change", after_revision=typed["revision"],
+                                         timeout_seconds=1))["timed_out"])
+
+            self.assertEqual((await host("submit_action", decision_id="host-map", action=encounter))["status"],
+                             "rejected")
+            choose = asyncio.create_task(host("submit_action", decision_id="host-map",
+                                              action=encounter | {"target_id": "Node4"}))
+            ready = asyncio.create_task(self.call("submit_action", decision_id="peer-map", action=dict(kind="map_ready")))
+            host_cmd, peer_cmd = await asyncio.gather(self.take("host.request.json"), self.take())
+            self.assertEqual((host_cmd["kind"], peer_cmd["kind"]), ("choose_encounter", "map_ready"))
+            self.assertEqual(host_cmd["target_id"], "Node4")
+            self.write("ack", dict(request_id=peer_cmd["request_id"], status="submitted"))
+            self.write("host.response", dict(request_id=host_cmd["request_id"], status="stale"))
+            self.assertEqual((await choose)["status"], "stale")
+            self.assertEqual((await ready)["status"], "submitted")
+            self.battle()
+            self.assertNotIn("messages", await host("send_message", text="战斗中"))
+            attempt = dict(kind="overclock", instance_id="h1")
+            self.host["player"].update(power=0, hand=[dict(instance_id="h1", required_power=1, cost=1)])
+            self.host.update(decision_id="host-overclock", actions=[
+                dict(attempt, source="relic_35", overclock_count=0, base_hp_cost=1, power_gain=1, required_power=1, cost=1)
+            ])
+            self.sync()
+            debug = await host("get_state")
+            self.assertEqual(debug["actions"], self.host["actions"])
+            self.assertEqual(debug["host"]["hand"], self.host["player"]["hand"])
+            pending = asyncio.create_task(host("submit_action", decision_id="host-overclock", action=attempt))
+            request = await self.take("host.request.json")
+            self.assertEqual((request["kind"], request["instance_id"]), ("overclock", "h1"))
+            self.assertNotIn("target_id", request)
+            self.write("host.response", dict(request_id=request["request_id"], status="submitted"))
+            self.assertEqual((await pending)["actions"], [])
+            self.host.update(restart_requested=True, decision_id="host-battle", actions=[dict(kind="consent_restart")])
+            self.sync()
+            self.assertEqual((await host("get_state"))["actions"], [])
+            vote = await host_client.call_tool("submit_action", {
+                "decision_id": "host-battle", "action": dict(kind="consent_restart")
+            })
+            self.assertTrue(vote.is_error)
+            self.assertFalse((self.root / "host.request.json").exists())
+            self.host.update(debug_control=False, decision_id="host-battle", actions=[dict(kind="end_turn")],
+                             events=[dict(seq=1, event="overclock", instance_id="h1", power_delta=1)])
+            self.sync()
+            denied = await host("submit_action", decision_id="host-battle", action=dict(kind="end_turn"))
+            self.assertFalse(denied["seat_claimed"])
+            self.assertEqual(denied["actions"], [])
+            self.assertNotIn("hand", denied["host"])
+            self.assertNotIn("instance_id", (await host("get_history"))["events"][0])
+            self.assertFalse((self.root / "host.request.json").exists())
+        self.assertFalse((self.root / "host.heartbeat.json").exists())
+        self.assertTrue((await self.call("get_state"))["seat_claimed"])
+
+    @with_session
+    async def test_deck_choice_can_finish_early_with_unique_physical_cards(self):
+        self.battle()
+        self.peer["player"]["hand_ready"] = False
+        self.peer.update(selection="Deck", selection_cards=[
+            dict(instance_id="card-a", definition_id="card_2"),
+            dict(instance_id="card-b", definition_id="card_3"),
+        ], actions=[dict(kind="choose_cards", selection_type="Deck", early_finish=True,
+                         min=0, max=2, selected_ids=[], instance_ids=["card-a", "card-b"])])
+        state = await self.claim()
+        self.assertTrue(state["decision_ready"])
+        offer = state["actions"][0]
+        self.assertTrue(offer["early_finish"])
+        for ids in (["card-a", "card-a"], ["card-a/second-row"]):
+            denied = await self.call("submit_action", decision_id="d1",
+                                     action=dict(kind="choose_cards", instance_ids=ids))
+            self.assertEqual(denied["status"], "rejected")
+        self.assertFalse((self.root / "command.json").exists())
+
+        pending = asyncio.create_task(self.call("submit_action", decision_id="d1",
+                                                action=dict(kind="choose_cards", instance_ids=["card-a"])))
+        request = await self.take()
+        self.assertEqual(request["instance_ids"], ["card-a"])
+        self.peer.pop("selection")
+        self.peer.pop("selection_cards")
+        self.peer["player"]["hand_ready"] = True
+        self.peer.update(decision_id="d2", actions=[dict(kind="end_turn")])
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        result = await pending
+        self.assertEqual(result["status"], "submitted")
+        self.assertNotIn("selection", result)
+
+    @with_session
+    async def test_deselect_requires_the_current_local_selected_row(self):
+        self.battle()
+        deck_pick = dict(kind="deselect_card", instance_id="card-a/row1")
+        self.host.update(selection="Deck", actions=[dict(kind="deselect_card", selection_type="Deck",
+                                                       instance_id="host/row", card_id="host")])
+        self.peer.update(selection="Deck", actions=[
+            dict(deck_pick, selection_type="Deck", card_id="card-a"),
+            dict(kind="deselect_card", selection_type="Burn", instance_id="stale/hand", card_id="stale"),
+        ])
+        state = await self.claim()
+        self.assertEqual(state["actions"], [self.peer["actions"][0]])
+        for wrong_id in ("card-a", "card-a/row2", "host/row", "stale/hand"):
+            denied = await self.call("submit_action", decision_id="d1", action=dict(deck_pick, instance_id=wrong_id))
+            self.assertEqual(denied["status"], "rejected")
+        self.assertFalse((self.root / "command.json").exists())
+
+        pending = asyncio.create_task(self.call("submit_action", decision_id="d1", action=deck_pick))
+        request = await self.take()
+        self.assertEqual((request["kind"], request["instance_id"]), ("deselect_card", "card-a/row1"))
+        self.assertNotIn("card_id", request)
+        self.peer.update(decision_id="d2", actions=[
+            dict(kind="choose_cards", selection_type="Deck", min=0, max=1, early_finish=True,
+                 selected_ids=[], instance_ids=["card-a"]),
+        ])
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        result = await pending
+        self.assertEqual((result["status"], result["selection"]), ("submitted", "Deck"))
+        stale = await self.call("submit_action", decision_id="d1", action=deck_pick)
+        self.assertEqual(stale["status"], "stale")
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
+    async def test_reconnect_and_selection(self):
+        self.battle()
+        self.peer.update(selection="Deck", selection_cards=[dict(instance_id="choice", definition_id="card_2")],
+                         actions=[dict(kind="choose_cards", min=1, max=1, instance_ids=["choice"])])
+        state = await self.claim()
+        self.assertEqual(state["selection_cards"], self.peer["selection_cards"])
+        self.assertIn("card_2", state["definitions"])
+        self.write("companion", self.peer | {"events": [None]})
+        self.assertFalse((await self.call("get_state"))["connected"])
+        self.host.update(run_id="next", in_battle=False, battle_id=None)
+        self.peer.pop("selection")
+        self.peer.pop("selection_cards")
+        enchant = dict(kind="choose_enchant_card", instance_id="choice", price=20)
+        self.peer.update(run_id="next", phase="rewards", in_battle=False, battle_id=None,
+                         decision_id="reward", owner=None,
+                         actions=[enchant, dict(kind="skip_reward"), dict(kind="acknowledge_item")])
+        self.sync()
+        state = await self.claim()
+        self.assertEqual(state["actions"], self.peer["actions"])
+        self.assertNotIn("selection_cards", state)
+        outdated = await self.call("submit_action", decision_id="reward", action=enchant | {"price": 19})
+        self.assertEqual(outdated["status"], "stale")
+        pending = asyncio.create_task(self.call("submit_action", decision_id="reward", action=enchant))
+        request = await self.take()
+        self.assertEqual(request["price"], 20)
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        self.assertEqual((await pending)["status"], "submitted")
+
+    @with_session
+    async def test_wait_until_decision_skips_incomplete_battle_updates_and_returns_on_disconnect(self):
+        self.battle()
+        self.peer.update(decision_id=None, actions=[])
+        self.sync()
+        before = await self.claim()
+        self.assertFalse(before["decision_ready"])
+
+        self.host["events"] = [dict(seq=1, round=2, event="submitted", kind="play_card", instance_id="h1")]
+        self.sync()
+        options = dict(until_decision=True, timeout_seconds=0)
+        other_play = await self.call("wait_for_change", after_revision=before["revision"], **options)
+        self.assertTrue(other_play["timed_out"])
+        self.assertGreater(other_play["revision"], before["revision"])
+        self.assertEqual(other_play["recent_events"][-1]["instance_id"], "h1")
+
+        drawn = dict(kind="play_card", instance_id="drawn", targets=["m1"])
+        self.peer.update(decision_id="drawing", actions=[drawn])
+        self.peer["player"]["hand_ready"] = False
+        self.sync()
+        drawing = await self.call("wait_for_change", after_revision=other_play["revision"], **options)
+        self.assertTrue(drawing["timed_out"])
+        self.assertFalse(drawing["decision_ready"])
+        self.assertGreater(drawing["revision"], other_play["revision"])
+        self.assertEqual(drawing["actions"], [drawn])
+
+        waiter = asyncio.create_task(self.call("wait_for_change", after_revision=drawing["revision"],
+                                              until_decision=True, timeout_seconds=2))
+        self.assertEqual((await self.call("get_state"))["revision"], drawing["revision"])
+        self.peer["decision_id"] = "ready"
+        self.peer["player"]["hand_ready"] = True
+        self.sync()
+        ready = await waiter
+        self.assertFalse(ready["timed_out"])
+        self.assertTrue(ready["decision_ready"])
+        self.assertEqual((ready["decision_id"], ready["actions"]), ("ready", [drawn]))
+
+        waiter = asyncio.create_task(self.call("wait_for_change", after_revision=ready["revision"],
+                                              until_decision=True, timeout_seconds=2))
+        self.assertEqual((await self.call("get_state"))["revision"], ready["revision"])
+        self.host["connected"] = False
+        self.sync()
+        disconnected = await waiter
+        self.assertFalse(disconnected["timed_out"])
+        self.assertFalse(disconnected["connected"])
+        self.assertFalse(disconnected["decision_ready"])
+
+    @with_session
+    async def test_wait_keeps_lease_and_allows_other_calls(self):
+        state = await self.claim()
+        heartbeat = self.root / "heartbeat.json"
+        first = heartbeat.stat().st_mtime_ns
+        waiter = asyncio.create_task(self.call("wait_for_change", after_revision=state["revision"], timeout_seconds=8))
+        for _ in range(6):
+            await asyncio.sleep(0.9)
+            self.sync()
+        self.assertGreater(heartbeat.stat().st_mtime_ns, first)
+        self.assertTrue((await self.call("get_state"))["seat_claimed"])
+        self.assertFalse(waiter.done())
+        self.host["messages"].append(dict(source="host", seq=1, text="现在呢？"))
+        self.sync()
+        result = await waiter
+        self.assertFalse(result["timed_out"])
+        self.assertEqual(result["messages"], self.host["messages"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows file sharing")
+    @with_session
+    async def test_locked_snapshot_does_not_revoke_or_extend_lease(self):
+        import _winapi
+
+        self.battle()
+        await self.claim()
+        heartbeat = self.root / "heartbeat.json"
+        for filename in ("host.json", "companion.json"):
+            stamp = heartbeat.stat().st_mtime_ns
+            handle = _winapi.CreateFile(str(self.root / filename), _winapi.GENERIC_READ, 0,
+                                        0, _winapi.OPEN_EXISTING, 0, 0)
+            try:
+                locked = await self.call("get_state")
+                self.assertFalse(locked["connected"])
+                self.assertFalse(locked["actions"])
+                play = dict(kind="play_card", instance_id="a2", target_id="m1")
+                denied = await self.call("submit_action", decision_id="d1", action=play)
+                self.assertEqual(denied["status"], "rejected")
+                self.assertFalse((self.root / "command.json").exists())
+                await asyncio.sleep(1.1)
+                self.assertEqual(heartbeat.stat().st_mtime_ns, stamp)
+            finally:
+                _winapi.CloseHandle(handle)
+            async with asyncio.timeout(2):
+                while heartbeat.stat().st_mtime_ns == stamp:
+                    await asyncio.sleep(0.05)
+            self.assertTrue((await self.call("get_state"))["seat_claimed"])
+        self.peer.update(owner=None, manual=True)
+        self.sync()
+        async with asyncio.timeout(1):
+            while heartbeat.exists():
+                await asyncio.sleep(0.05)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,26 @@
+{
+  "matches": {
+    "burn": {"host":"降临者焚毁","companion":"联机护盾"},
+    "spells": {"host":"法术序列","companion":"时之笼"},
+    "counter": {"host":"唤神","companion":"反击"},
+    "blood": {"host":"流血","companion":"金币"},
+    "fire": {"host":"灼烧","companion":"治疗"},
+    "arcane": {"host":"法术序列","companion":"复还"},
+    "shop": {"host":"元素混合起手","companion":"血鬼混合起手"}
+  },
+  "decks": {
+    "降临者焚毁": {"card_3":5,"elementscard_1":4,"elementscard_13":1,"ritualcard_14":1,"universalcard_11":2,"universalcard_20":2},
+    "联机护盾": {"universalcard_6":3,"universalcard_17":2,"universalcard_11":2,"card_3":2,"elementscard_5":2,"elementscard_7":2,"card_18":1,"card_14":1},
+    "唤神": {"combo_1":1,"combo_3":2,"combo_4":3,"combo_5":3,"combo_6":2,"combo_9":1,"combo_14":3},
+    "法术序列": {"card_3":3,"SpellCard_1":2,"SpellCard_2":2,"SpellCard_3":1,"SpellCard_4":1,"SpellCard_8":1,"SpellCard_13":1,"timekeeper_2":2,"universalcard_11":2},
+    "反击": {"card_3":3,"counterattackcard_3":2,"counterattackcard_4":1,"counterattackcard_5":2,"counterattackcard_9":1,"counterattackcard_12":1,"counterattackcard_13":1,"universalcard_11":4},
+    "时之笼": {"card_3":3,"timekeeper_1":2,"timekeeper_2":1,"timekeeper_4":3,"timekeeper_5":1,"timekeeper_9":2,"timekeeper_11":2,"timekeeper_14":1},
+    "复还": {"ReturnAgain_2":2,"ReturnAgain_3":3,"ReturnAgain_4":2,"ReturnAgain_7":1,"ReturnAgain_9":2,"ReturnAgain_12":1,"universalcard_11":2,"card_3":2},
+    "流血": {"blood_1":3,"blood_3":1,"blood_5":2,"blood_6":2,"blood_7":2,"blood_8":1,"blood_13":2,"card_3":2},
+    "灼烧": {"burningcard_1":2,"burningcard_2":2,"burningcard_3":1,"burningcard_4":1,"elementscard_7":2,"elementscard_8":3,"elementscard_9":1,"elementscard_10":1,"card_3":2},
+    "金币": {"card_5":3,"luckycard_1":1,"luckycard_3":3,"luckycard_10":1,"card_3":2,"card_6":1,"card_14":2,"universalcard_11":2},
+    "治疗": {"healcard_1":2,"healcard_2":2,"healcard_4":2,"healcard_6":2,"healcard_9":1,"universalcard_9":1,"universalcard_11":2,"card_3":2,"card_14":1},
+    "元素混合起手": {"card_1":3,"card_2":2,"card_3":2,"card_4":1,"elementscard_1":2,"elementscard_3":1,"elementscard_8":1,"elementscard_13":2,"burningcard_1":1},
+    "血鬼混合起手": {"card_1":3,"card_2":2,"card_3":2,"card_4":1,"blood_1":2,"blood_5":2,"blood_6":1,"blood_7":1,"blood_13":1}
+  }
+}

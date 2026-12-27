@@ -1,0 +1,72 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
+
+namespace WitchCompanion;
+
+// One on-demand loopback endpoint per live AI. Closing stdin stops the Python server.
+internal sealed class McpLink : IDisposable
+{
+    private readonly Process server;
+    private volatile string? url;
+    internal string? Url => url;
+    internal bool Exited => server.HasExited;
+
+    internal static string Script(string root) =>
+        Path.GetFullPath(Path.Combine(root, "..", "..", "scripts", "companion_mcp.py"));
+
+    private static string[] Arguments(string root, int number) =>
+        ["run", "--python", "3.12", "--script", Script(root), "--session", Path.Combine(root, "session", $"ai{number}")];
+
+    internal static string StdioConfig(string root, params int[] seats)
+    {
+        var servers = new JObject();
+        foreach (int number in seats)
+            servers[$"witch_ai{number}"] = new JObject { ["command"] = "uv", ["args"] = new JArray(Arguments(root, number)) };
+        return new JObject { ["mcpServers"] = servers }.ToString(Newtonsoft.Json.Formatting.None);
+    }
+
+    private const string Play =
+        "先 get_state，确认已连接且席位可用再 claim_seat，确认 seat_claimed 后按服务说明持续游玩。"
+        + "自主选角，根据技能、被动和当前构筑选卡包，调整拿牌、遗物和删牌，准备好再 ready。"
+        + "只操作本席 actions，空闲时用 wait_for_change 等待。真人房主选遭遇和启程，不替房主或其他席操作。"
+        + "断线或被占用时停止并告知我，我要求停止时 release_seat。";
+
+    internal static string Prompt(int number) =>
+        $"你是《魔女：终末旅途》的 AI 队友 {number}，只使用我为档案 ai{number} 配置的 MCP。" + Play;
+
+    internal static string PartyPrompt(string root, int[] seats) =>
+        "请在本机为《魔女：终末旅途》下列每个 stdio MCP 服务各安排一名独立智能体，每人只连接自己的服务。"
+        + "仅在当前会话启动，保持连接，无需改动全局配置。若无法连接请说明原因。每人都要" + Play
+        + Environment.NewLine + StdioConfig(root, seats);
+
+    internal McpLink(string root, int number, string session)
+    {
+        var args = Arguments(root, number).Select(arg => $"\"{arg}\"");
+        var info = new ProcessStartInfo("uv.exe")
+        {
+            WorkingDirectory = Path.GetDirectoryName(Script(root)), UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            Arguments = string.Join(" ", args) + $" --local-http {session}"
+        };
+        server = new Process { StartInfo = info };
+        server.OutputDataReceived += (_, line) =>
+        {
+            const string prefix = "WC_URL:";
+            if (line.Data?.StartsWith(prefix + "http://127.0.0.1:", StringComparison.Ordinal) == true)
+                url = line.Data.Substring(prefix.Length);
+        };
+        // The address grants this seat's control. Never echo server output to the host log.
+        server.Start();
+        server.BeginOutputReadLine();
+        server.BeginErrorReadLine();
+    }
+
+    public void Dispose()
+    {
+        server.StandardInput.Close();
+        server.Dispose();
+    }
+}

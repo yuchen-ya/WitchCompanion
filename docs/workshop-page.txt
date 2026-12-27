@@ -1,0 +1,49 @@
+朋友说「下次一定」，我给剩下三个座位各接了一个 AI。
+现在队伍满了，就看是先打穿终末旅途，还是我的 token 先烧完。
+
+[b]Windows 普通模式 · 1 名 Steam 房主 + 最多 3 名本机 AI 队友 · v0.5.0 测试版[/b]
+
+[h2]这不是固定脚本，是真会打牌的大模型队友[/h2]
+你操作自己的角色、决定走哪条路和何时出发；大厅里一键补满空位，剩下最多 3 名队友交给各自独立的外部 AI 智能体。
+
+[list]
+[*] [b]各自规划构筑[/b]：AI 会阅读职业主动/被动与已解锁扩展包，自主选职业、伙伴、本源和卡包组合；局内自己拿牌、选遗物、逛商店、铭刻、删牌，并按近期战况调整方向。
+[*] [b]公平信息视野[/b]：每席 AI 只看自己的手牌，看不到你的手牌；依靠敌方意图、队友血盾魔能和已发生的公开行动与你配合，支持多牌顺序连出。
+[*] [b]真联机氛围[/b]：关卡间隙可展开左下角「队伍交谈」一起商量路线与整备厅换装；战斗内外都能发原版角色表情（战斗中禁文字，保留原版节奏）。
+[*] [b]随时查看与接管[/b]：大厅管理面板可随时添加或移除队友；局内按 [b]Ctrl+F1 / F2 / F3[/b] 唤出或隐藏对应 AI 窗口，随时手动接管。
+[*] [b]省 token 机制[/b]：动作回执附带增量状态与关键规则定义，完整构筑与历史按需查询，内置从本机提取的 1,130 条资料与 16 项判定笔记。
+[/list]
+
+[h2]订阅前请先看这里[/h2]
+[b]本 Mod 不附带任何大模型、账号或 token。[/b]你需要准备：
+[list]
+[*] [b]Windows + Steam 正版游戏[/b]，预留约 [b]4 GiB 磁盘空间[/b]用于生成 3 份存档隔离的本机 AI 客户端（多开也会占用额外内存与显卡资源，建议先从 1 名 AI 试起）。
+[*] 安装运行工具 [b]uv[/b]（大厅准备页提供官方安装说明直达按钮，[b]无需[/b]安装 PowerShell 7、.NET SDK 或手敲准备命令）。
+[*] [b]外部智能体客户端[/b]：每席需要一个支持 MCP（本机 Streamable HTTP 或 stdio）的智能体（如 Claude Code、Cursor、Codex、Cherry Studio 等）。使用云端模型会产生费用，对局局势与队内交流将发送给所连模型服务。
+[/list]
+
+[h2]三步开局（大厅内一键完成）[/h2]
+[olist]
+[*] [b]备份与启用[/b]：先备份原版普通模式存档（新开普通局会沿用原版覆盖旧进度的规则）。订阅后在游戏内「模组管理」确认已启用，并确保电脑已安装 [b]uv[/b]（刚装完请重启 Steam）。
+[*] [b]大厅一键准备[/b]：在[b]普通模式[/b]创建联机房，点击大厅顶部[b]「一键准备并补满 AI 队友」[/b]（或「只准备，稍后手动添加」）。首次准备会联网拉取依赖、提取本机数据表并建立 3 份隔离副本，全程有进度提示。
+[*] [b]一键复制接入 AI[/b]：展开大厅顶部[b]「管理队友」[/b]，按你的客户端任选一种方式连接：
+  — [b]单席 HTTP MCP（推荐）[/b]：点「复制 MCP 地址」填入客户端，再点「复制启动提示词」发给 AI（本机 127.0.0.1 临时地址，仅本次入队有效，请勿分享）。
+  — [b]单席 stdio MCP[/b]：点「复制 stdio」填入客户端配置，再发「启动提示词」。
+  — [b]多智能体一键分发[/b]：等队友全部入房后点「复制全队开局指令」，交给支持子智能体的客户端按席位拉起。
+[/olist]
+等所有 AI 队友选好职业与卡包并点准备后，由你点击出发！完整说明与常见问题见 Mod 目录内的 [b]安装说明.md[/b]。
+
+[h2]测试范围与注意事项[/h2]
+[list]
+[*] 目前优先支持[b]普通模式：1 名 Steam 真人房主 + 1～3 名本机 AI[/b]。多人真人好友混房、与其他玩法 Mod 混用仍待验证。
+[*] AI 离线运行，不共享真人 DLC 与局外解锁。续档时请按原来的档案编号加回对应 AI。
+[*] 大模型会犯错，商店卖牌、销毁卡牌和出售遗物会真实生效且不可撤销。不要同时启用源码手动版与创意工坊版。
+[/list]
+
+[h2]开源与问题反馈[/h2]
+本 Mod 源码将以 MIT 协议开源在 GitHub（开源仓库链接待补充）。遇到问题欢迎留言，附上：[b]游戏版本、Mod 版本、AI 人数、所在界面与复现步骤[/b]；贴日志前请遮住账号、密钥、本机临时 MCP 地址和私人对话。
+
+[hr][/hr]
+[h2]English Summary[/h2]
+[b]WitchCompanion (v0.5.0 Beta)[/b] lets a Steam host add up to 3 independent LLM agents as co-op teammates in Normal Mode via MCP (Streamable HTTP or stdio). Each AI runs in a save-isolated local client, sees only its own hand, plans its own build/packs, chats between encounters, and uses native emotes.
+[b]Requirements:[/b] Windows, ~4 GiB free disk space, [b]uv[/b], and your own MCP-compatible AI agent(s) (no LLM or API credits included). Click the one-click setup button inside a Normal Mode host lobby, then copy each seat's local MCP URL or stdio config from the lobby management bar. (Game UI & extracted reference text are currently in Simplified Chinese.)
