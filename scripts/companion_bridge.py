@@ -9,6 +9,7 @@ import time
 from typing import Literal, get_args
 from uuid import uuid4
 
+from companion_compact import compact_snapshot
 import knowledge
 
 
@@ -52,6 +53,26 @@ def teammate(player):
     if player is None:
         return None
     return {key: player[key] for key in TEAM_FIELDS if key in player}
+
+
+def available_emotes(buttons):
+    # Duplicate IDs cannot identify a single button. Suppress every occurrence.
+    available = {}
+    seen = set()
+    for button in buttons:
+        if not isinstance(button, dict):
+            continue
+        instance = button.get("instance_id")
+        if not isinstance(instance, str) or not instance.strip():
+            continue
+        if instance in seen:
+            available.pop(instance, None)
+            continue
+        seen.add(instance)
+        name = button.get("name")
+        if isinstance(name, str) and name.strip():
+            available[instance] = name
+    return available
 
 
 def visible_event(event, source, own_seat):
@@ -199,7 +220,7 @@ class CompanionBridge:
                 or not isinstance(data.get("run_id"), str) or not data["run_id"]
                 or not isinstance(data.get("in_battle"), bool)):
             return {}, None
-        for name in ("events", "actions", "messages", "emotes", "recent_emotes"):
+        for name in ("events", "actions", "messages", "recent_emotes"):
             entries = data.get(name, [])
             if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
                 return {}, None
@@ -277,7 +298,8 @@ class CompanionBridge:
                     state[field] = local[field]
         state[self.seat] = player
         state[self.other] = teammate(peer.get("player")) if synced else None
-        state["emotes"] = local.get("emotes", []) if paired and claimed else []
+        buttons = local.get("emotes")
+        state["emotes"] = available_emotes(buttons) if paired and claimed and isinstance(buttons, list) else {}
         if synced and battle and host.get("restart_requested") is True:
             state["restart_requested"] = True
         self.host_updated_ms = host_time if state["host"] is not None else None
@@ -338,14 +360,11 @@ class CompanionBridge:
             self.state = state
             self.revision += 1
 
-    def view(self, **result):
+    def view(self):
         self.refresh()
-        return self._snapshot(**result)
+        return self._snapshot(detailed_lobby=True)
 
-    def _snapshot(self, **result):
-        self.observed_run = self.state.get("run_id")
-        if self.state.get("decision_id"):
-            self.last_decision = (self.state["decision_id"], self.state.get("phase"))
+    def _snapshot(self, *, detailed_lobby=False, **result):
         # Keep full builds for explicit lookup, not every draw and action receipt.
         snapshot = self.state.copy()
         if self.state[self.seat] is not None:
@@ -358,16 +377,15 @@ class CompanionBridge:
             snapshot[self.seat] = player
         ids = (key for key in knowledge.snapshot_ids(snapshot) if isinstance(key, str))
         refs = knowledge.get_definitions(self.index, ids)
-        refs["definitions"] = {
-            key: {k: v for k, v in item.items()
-                  if k in ("name", "kind", "Description", "base_values", "skills", "related_rules")
-                  or item["kind"] == "状态" and k in ("Type", "Rarity")}
-            for key, item in refs["definitions"].items()
-        }
         snapshot.update(revision=self.revision, host_updated_ms=self.host_updated_ms,
                         companion_updated_ms=self.companion_updated_ms, **refs, **result)
         if self.messages is not None:
             snapshot["messages"] = self.messages
+        snapshot = compact_snapshot(snapshot, detailed_lobby=detailed_lobby)
+        # Only a returned decision view establishes which run the caller has read.
+        self.observed_run = self.state.get("run_id")
+        if self.state.get("decision_id"):
+            self.last_decision = (self.state["decision_id"], self.state.get("phase"))
         return snapshot
 
     def get_build(self):
@@ -471,29 +489,37 @@ class CompanionBridge:
         if kind in SOCIAL_REQUESTS:
             self.refresh()
             receipt = await self._request(kind, None, **params)
-            return self.view(**receipt)
+            self.refresh()
+            # A concurrent action or message can change the window while we queue.
+            # Leave the caller's last observed run and wait revision untouched.
+            receipt.update(run_id=self.state.get("run_id"), seat=self.seat, connected=self.state["connected"],
+                           seat_claimed=self.state["seat_claimed"], decision_id=self.state["decision_id"])
+            if "snapshot_status" in self.state:
+                receipt["snapshot_status"] = self.state["snapshot_status"]
+            return receipt
         if self.busy.locked():
-            return self.view(status="rejected", reason="command_pending")
+            self.refresh()
+            return self._snapshot(detailed_lobby=kind == "claim_seat", status="rejected", reason="command_pending")
         async with self.busy:
             self.refresh()
             start = self.state
             before = self._local_event_seq() if kind == "play_card" else 0
             receipt = await self._request(kind, decision_id, **params)
-        if receipt["status"] == "stale" and self.last_decision and self.last_decision[0] == decision_id:
+        if receipt["status"] == "submitted" and decision_id:
+            receipt.update(await self._followup(start, kind, wait_ms))
+        else:
             self.refresh()
+        if receipt["status"] == "stale" and self.last_decision and self.last_decision[0] == decision_id:
             if self.state.get("phase") != self.last_decision[1] and self.state.get("phase"):
                 receipt["previous_phase"] = self.last_decision[1]
-        if receipt["status"] == "submitted" and decision_id:
-            result = await self._followup(start, kind, wait_ms, **receipt)
-        else:
-            result = self.view(**receipt)
         if kind == "play_card" and receipt["status"] in ("submitted", "unconfirmed"):
-            self._observe_card(start, before, params["instance_id"], result)
+            self._observe_card(start, before, params["instance_id"], receipt)
             if self._card_sequence_stop(start) == "selection_required":
-                result["reason"] = "selection_required"
-        return result
+                receipt["reason"] = "selection_required"
+        detailed = kind == "claim_seat" or (kind == "choose_career" and receipt["status"] == "submitted")
+        return self._snapshot(detailed_lobby=detailed, **receipt)
 
-    async def _followup(self, start, kind, wait_ms, **receipt):
+    async def _followup(self, start, kind, wait_ms):
         # The command is already final. Only observe here, outside the writer
         # lock, so a client can still release the seat while waiting.
         automatic = wait_ms is None
@@ -503,7 +529,8 @@ class CompanionBridge:
             if kind == "choose_reward":
                 wait_ms = 3000
         if not wait_ms:
-            return self.view(**receipt)
+            self.refresh()
+            return {}
         begin = time.perf_counter()
         deadline = begin + wait_ms / 1000
         while True:
@@ -526,7 +553,7 @@ class CompanionBridge:
             if remaining <= 0:
                 break
             await asyncio.sleep(min(0.02, remaining))
-        return self._snapshot(**receipt, followup_ms=round((time.perf_counter() - begin) * 1000, 2))
+        return dict(followup_ms=round((time.perf_counter() - begin) * 1000, 2))
 
     def _card_player_stop(self):
         if self.state.get("selection"):
@@ -618,7 +645,8 @@ class CompanionBridge:
                         observed_count=sum(r.get("effect_status") == "observed" for r in receipts))
 
         def result(status, reason=None):
-            return self.view(status=status, reason=reason, **counts())
+            self.refresh()
+            return self._snapshot(status=status, reason=reason, **counts())
 
         if self.busy.locked():
             return result("rejected", "command_pending")
@@ -662,11 +690,12 @@ class CompanionBridge:
                         break
                     if reason:
                         return result("partial", reason)
-        snapshot = await self._followup(start, "play_card", wait_ms)
+        followup = await self._followup(start, "play_card", wait_ms)
         self._observe_card(prior, before, play["instance_id"], receipts[-1])
         if not reason and self._card_sequence_stop(prior) == "selection_required":
             reason = "selection_required"
-        return snapshot | dict(status="partial" if submitted < len(plan) else "submitted", reason=reason, **counts())
+        return self._snapshot(status="partial" if submitted < len(plan) else "submitted", reason=reason,
+                              **followup, **counts())
 
     async def _request(self, kind, decision_id, **params):
         state = self.state
@@ -684,7 +713,7 @@ class CompanionBridge:
         elif not state["seat_claimed"]:
             return dict(status="rejected", reason="seat_not_claimed")
         elif kind == "send_emote":
-            if not any(item.get("instance_id") == params["instance_id"] for item in state["emotes"]):
+            if params["instance_id"] not in state["emotes"]:
                 return dict(status="stale", reason="emote_unavailable")
         elif kind == "send_message":
             text = params["text"]

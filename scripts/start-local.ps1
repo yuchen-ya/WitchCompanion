@@ -163,7 +163,7 @@ function Initialize-WorkshopWorkspace {
     $setup = Split-Path -Parent $PSScriptRoot
     New-Item -ItemType Directory -Force -Path $scripts, $docs | Out-Null
     $runtimeFiles = 'start-local.ps1', 'isolate_player.py', 'extract_game_tables.py', 'companion_mcp.py',
-        'companion_bridge.py', 'knowledge.py', 'knowledge_mcp.py'
+        'companion_bridge.py', 'companion_compact.py', 'knowledge.py', 'knowledge_mcp.py'
     foreach ($file in $runtimeFiles) {
         $destination = Join-Path $scripts $file
         Assert-NoLinks @($destination)

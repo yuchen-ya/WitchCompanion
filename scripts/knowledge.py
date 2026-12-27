@@ -207,6 +207,8 @@ def snapshot_ids(value):
         for key, child in value.items():
             if key == "definition_id" or (key == "effect_id" and child != "unknown"):
                 yield child
+            elif key == "status_changes" and isinstance(child, dict):
+                yield from child
             else:
                 yield from snapshot_ids(child)
 

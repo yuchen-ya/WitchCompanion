@@ -24,7 +24,7 @@ Copy-Item -LiteralPath "$project/LICENSE" -Destination $mod
 Copy-Item -LiteralPath "$package/Scripts/Entry.dll" -Destination "$mod/Scripts"
 Copy-Item -LiteralPath "$project/docs/rules.md" -Destination "$mod/Setup/docs"
 foreach ($file in 'start-local.ps1', 'isolate_player.py', 'extract_game_tables.py', 'companion_mcp.py',
-                  'companion_bridge.py', 'knowledge.py', 'knowledge_mcp.py') {
+                  'companion_bridge.py', 'companion_compact.py', 'knowledge.py', 'knowledge_mcp.py') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination "$mod/Setup/scripts"
 }
 

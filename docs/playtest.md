@@ -4,7 +4,8 @@
 
 | 查找内容 | 记录 |
 | --- | --- |
-| 当前候选 | [0.5.5 订阅包与针对性复测](#private-055) |
+| 0.6.0 | [MCP 返回量对照](mcp-context-plan.md#离线测量) · [离线回归](mcp-context-plan.md#离线回归) |
+| 工坊实机 | [0.5.5 订阅包与针对性复测](#private-055) |
 | 真人房主与三席 | [开局与早期问题](playtest-history.md#steam-parity-053) → [0.5.4 续档与修复验证](#steam-parity-054) → [魔王战与通关复盘](#steam-clear-054) |
 | 复现与验收 | [复测命令](#recheck) · [知识库](#knowledge) · [独立席位](#m1) · [观察与聊天](#m2) · [战斗](#m3) · [完整冒险](#m4) |
 | 历史版本 | [0.5.3 及以前的实测记录](playtest-history.md) |

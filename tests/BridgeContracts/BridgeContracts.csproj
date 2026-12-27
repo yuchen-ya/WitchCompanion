@@ -10,6 +10,7 @@
     <Compile Include="../../src/Entry/CompanionDriver.cs" />
     <Compile Include="../../src/Entry/AiParty.cs" />
     <Compile Include="../../src/Entry/McpLink.cs" />
+    <Compile Include="../../src/Entry/WorkshopSetup.cs" />
     <Compile Include="../../src/Entry/AdventureJournal.cs" />
     <Compile Include="../../src/Entry/AdventureTransitions.cs" />
     <Compile Include="../../src/Entry/DecisionWindow.cs" />

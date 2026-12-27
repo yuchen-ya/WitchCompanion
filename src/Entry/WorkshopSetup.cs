@@ -18,8 +18,10 @@ internal sealed class WorkshopSetup(string mod, string version, string game, str
     internal bool Prepared()
     {
         string ready = Path.Combine(root, "workshop-ready.txt");
+        string script = McpLink.Script(root);
         if (!File.Exists(ready) || File.ReadAllText(ready).Trim() != version ||
-            !File.Exists(McpLink.Script(root))) return false;
+            !File.Exists(script) || !File.Exists(Path.Combine(Path.GetDirectoryName(script)!, "companion_compact.py")))
+            return false;
         var written = File.GetLastWriteTimeUtc(ready);
         string source = Path.Combine(game, GameName + "_Data");
         if (File.GetLastWriteTimeUtc(Path.Combine(source, "Managed", "Witch.Core.dll")) > written ||

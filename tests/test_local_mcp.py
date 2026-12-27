@@ -111,6 +111,25 @@ class LocalMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(heartbeat.read_bytes())["client_id"], owner)
         return heartbeat
 
+    async def test_http_queue_receipt_keeps_the_last_state_revision_usable(self):
+        self.sync()
+        process = await self.launch()
+        url = await self.read_url(process)
+        async with Client(url, read_timeout_seconds=5) as client:
+            await self.claim(client)
+            first = await client.call_tool("get_state", {})
+            self.assertEqual(first.structured_content["emotes"], {})
+            message = await client.call_tool("send_message", {"text": "出发吧"})
+            self.assertEqual(message.structured_content["status"], "queued")
+            self.assertLessEqual(len(message.content[0].text.encode()), 256)
+            self.assertNotIn("revision", message.structured_content)
+            waited = await client.call_tool("wait_for_change", {
+                "after_revision": first.structured_content["revision"], "timeout_seconds": 0,
+            })
+            self.assertEqual(waited.structured_content, dict(first.structured_content, timed_out=True))
+            for result in (first, message, waited):
+                self.assertEqual(json.loads(result.content[0].text), result.structured_content)
+
     async def test_paid_reserve_slot_and_reward_on_one_http_seat(self):
         self.sync()
         process = await self.launch()

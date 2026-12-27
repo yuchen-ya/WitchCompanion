@@ -16,7 +16,9 @@ You host the game, play your own character and choose the route and encounters. 
 
 ![A four-player party choosing an encounter, with AI teammates discussing tactics in the lower-left chat panel](docs/assets/map-chat.jpg)
 
-**Version 0.5.5 is live on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483).** Subscribing through Steam Workshop is the recommended way to play; developers can also [install from source](#install-from-source). Enable only one installation at a time.
+We recommend subscribing on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483). You can also [install from source](#install-from-source). Enable only one installation at a time.
+
+**Upgrading to 0.6.0?** MCP responses now repeat less information about combat and builds. After the update, click **只准备，稍后手动添加** in the host lobby to refresh setup. Add teammates using their original profile numbers and [reconnect each agent](docs/workshop-install.md#从-05x-升级). Custom clients must parse the [new response fields](docs/mcp-context-plan.md) and call `get_state()` without arguments.
 
 ## Host your first game
 
@@ -56,8 +58,9 @@ The host's game save holds the entire run. The Workshop version stores the first
 
 The supported setup is **one human Steam host with one to three local AI teammates**. Rooms with multiple human players and combinations with other gameplay mods remain unverified. AI clients have separate saves and do not inherit your other mods. In native co-op, offline AI profiles start with all eligible base-game progression unlocked. DLC restrictions still apply. Your unlocks stay intact and AI teammates receive no extra in-run resources.
 
-| Windows · Steam Build `27595138` | Verified in game |
+| Windows · Steam Build `27595138` | Test coverage |
 | --- | --- |
+| [0.6.0 offline tests](docs/mcp-context-plan.md#离线回归) | The C# contracts, stdio, local HTTP and knowledge tests passed. We used simulated snapshots for both seats. A full in-game run remains untested on this version. |
 | [0.5.5 private Workshop download](docs/playtest.md#private-055) | A test program controlled two clients with isolated saves. They resumed on floor 4, won the battle, collected rewards and returned to the map. All 57 card plays had matching execution events. A full run with a human host and three agents has yet to be repeated on this version. |
 | [0.5.4 human host and three agents](docs/playtest.md#steam-clear-054) | The party continued from floor 13, won all ten battles, defeated the Demon Lord on floor 32 and returned to the lobby after all four seats recorded a win. |
 
@@ -93,7 +96,7 @@ uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/ses
 
 The [game mod](src/Entry/NativeRoom.cs) connects the local clients to the lobby over loopback. The [MCP server](scripts/companion_mcp.py) exchanges snapshots, requests and receipts through a separate session directory for each seat. Agents call `get_state` before `claim_seat`, and can query `get_build`, `get_piles`, `get_teammates` and `get_history` on demand. Read-only game reference queries are built in. The following guides are in Chinese.
 
-- [MCP tools and protocol](docs/design.md) · [Game API](docs/game-api.md) · [Knowledge base](docs/knowledge.md) · [Combat rules](docs/rules.md)
+- [MCP tools and protocol](docs/design.md) · [MCP snapshot fields and offline measurements](docs/mcp-context-plan.md) · [Game API](docs/game-api.md) · [Knowledge base](docs/knowledge.md) · [Combat rules](docs/rules.md)
 - [Project goals](docs/goals.md) · [Playtests](docs/playtest.md) · [Building, testing and reporting issues](CONTRIBUTING.md) · [Workshop packaging and release checks](docs/release.md)
 
 The source code uses the [MIT License](LICENSE). Workshop packages include `Mono.Cecil.dll` under its [MIT License](scripts/Mono.Cecil.LICENSE.txt). The game assemblies and data tables come from your own Steam installation.

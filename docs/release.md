@@ -1,17 +1,20 @@
-# WitchCompanion 0.5.5 发布检查
+# WitchCompanion 0.6.0 发布检查
 
 [安装与排错](workshop-install.md) · [工坊正文](workshop-page.txt) · [更新日志](../CHANGELOG.md) · [实测记录](playtest.md) · [贡献指南](../CONTRIBUTING.md)
 
-**候选范围为 Windows Steam 版《魔女：终末旅途》普通模式，一名真人房主带 1～3 名本机 AI。** 需要 uv 和用户自备的外部 MCP 智能体。实测游戏 Build 为 `27595138`。多人类玩家混房未验证。
+**适用于 Windows Steam 版《魔女：终末旅途》普通模式，一名真人房主带 1～3 名本机 AI。** 需要 uv 和用户自备的外部 MCP 智能体。实测游戏 Build 为 `27595138`。多名真人与 AI 混房未验证。
 
-## 本版证据
+0.6.0 改变了 MCP 工具返回结构。发布说明需提醒订阅玩家[重新准备和连接](workshop-install.md#从-05x-升级)，自定义客户端需按[新字段](mcp-context-plan.md)更新解析器。
+
+## 各版本验证范围
 
 | 版本 | 实测范围 | 结果 |
 | --- | --- | --- |
-| 0.5.3 → 0.5.4 | 真人开房，三名智能体各自选角、构筑、战斗和消费。升级后按原编号[续玩](playtest.md#steam-parity-054) | [第 13 层至魔王战](playtest.md#steam-clear-054)共 10 战全胜，47 组选牌均核对到入账实例。四席进入胜利结算。 |
+| 0.6.0 | [离线回归与 MCP 返回量对照](mcp-context-plan.md#离线测量) | C# 契约、52 项 stdio、5 项本机 HTTP 和 2 项知识库测试通过。模拟房主、队友各连续读取 10 次。未重跑实机整局。 |
 | 0.5.5 | [工坊订阅包与隔离双端](playtest.md#private-055) | 实际下载包跑通第 4 层战斗、领奖和回图。另在隔离场景验证复活中断、回执超时、快照缺失和鬼牌标记。未用本版重跑真人三席整局。 |
+| 0.5.3 → 0.5.4 | 真人开房，三名智能体各自选角、构筑、战斗和消费。升级后按原编号[续玩](playtest.md#steam-parity-054) | [第 13 层至魔王战](playtest.md#steam-clear-054)共 10 战全胜，47 组选牌均核对到入账实例。四席进入胜利结算。 |
 
-0.5.5 已公开发布至 [Steam 创意工坊（3864254483）](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483) 与 [GitHub（yuchen-ya/WitchCompanion）](https://github.com/yuchen-ya/WitchCompanion)，订阅包共 15 个文件（含根目录 `LICENSE`、最新 `安装说明.md` 与 6 张动图预览）。后续更新仍沿用原工坊条目与下述复核流程。
+沿用现有公开的 [Steam 创意工坊条目（3864254483）](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483) 与 [GitHub 仓库（yuchen-ya/WitchCompanion）](https://github.com/yuchen-ya/WitchCompanion)。工坊附图和动图预览由条目单独管理。
 
 ## 从源码生成工坊包
 
@@ -21,7 +24,7 @@
 ./scripts/package-workshop.ps1 -GameDirectory $game
 ```
 
-脚本每次新建 `build/workshop/版本-时间戳/`。它会编译和打包，不部署到游戏，也不上传。
+脚本从 `ModConfig.json` 读取 `ModVersion`，每次新建 `build/workshop/版本-时间戳/`。它会编译和打包，不部署到游戏，也不上传。0.6.0 的上传目录应有 **16 个文件**，其中 `Setup/scripts/` 下有 8 个脚本，包含新增的 `companion_compact.py`。
 
 | 产物 | 用法 |
 | --- | --- |
@@ -33,9 +36,9 @@
 
 1. 打开游戏目录下的 `Witch's Apocalyptic Journey_Data\StreamingAssets\Mod Upload Tool\WorkshopUploader.exe`。使用本机保留的 `.modproj` 关联原条目，核对作品 ID、所有者和游戏。仅选本次新建的 `WitchCompanion` 文件夹。保留原条目，避免重复创建。
 2. 核对创意工坊标题 **「我的朋友很少，我的token很多｜AI 联机队友 (MCP)」**（游戏内 `ModConfig.json` 的 `ModName` 保持简洁名「我的朋友很少，我的token很多」，不影响列表显示与 `ModName.ModAuthor` 校验）、预览 `Icon.png`、正文、更新说明和可见性。工坊说明应保留外部模型费用、磁盘占用、存档覆盖和隐私提醒。
-3. 先核对私有订阅下载内容与打包目录。关闭游戏、[备份房主和各 AI 存档](workshop-install.md#resume)，停用重复手动安装的副本。核实只启用订阅版本，重进大厅能准备、添加队友和连接智能体。
+3. 核对订阅下载内容与打包目录。关闭游戏、[备份房主和各 AI 存档](workshop-install.md#resume)，停用重复手动安装的副本。核实只启用订阅版本，重进大厅能准备、添加队友和连接智能体。
 4. 运行代码变更后，复查领席与手动接管、准备与换角、房主手牌隐私、聊天与表情、战斗领奖和原档案续玩。记录复现步骤及未覆盖项。候选消失、重复扣款、误操作其他席位或隐私泄露都应先修复。
-5. 确认公开范围后再更改可见性。工坊公开后，把实际可访问的作品链接写入[中文首页](../README.md)和[英文首页](../README_EN.md)，同步移除私有访问提示。
+5. 更新现有条目时保留原有可见性。回查作品 ID、版本、标题、正文和预览，核对[中文首页](../README.md)和[英文首页](../README_EN.md)中的工坊链接。
 
 ## 源码分发
 

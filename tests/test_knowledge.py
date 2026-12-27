@@ -2,10 +2,13 @@
 # requires-python = ">=3.12"
 # dependencies = ["mcp==2.3.0"]
 # ///
-"""Query the local reference over stdio, without a game session."""
+"""Query the local reference over stdio and the CLI, without a game session."""
 
+import json
 from pathlib import Path
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 from mcp import Client, StdioServerParameters
@@ -19,6 +22,17 @@ def terms(entry):
 
 
 class KnowledgeTest(unittest.IsolatedAsyncioTestCase):
+    def test_state_finds_removed_status_in_visible_change(self):
+        change = {"instance_id": "m1", "status_changes": {"buff_weak": [2, None]}}
+        state = {"recent_events": [{"event": "visible_change", "changes": [change]}]}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "state.json"
+            path.write_text(json.dumps(state), encoding="utf-8")
+            output = subprocess.check_output([sys.executable, SERVER.with_name("knowledge.py"), "--state", path])
+        result = json.loads(output)
+        self.assertEqual(set(result["definitions"]), {"buff_weak"})
+        self.assertEqual(result["missing"], [])
+
     async def test_card_costs_and_delayed_effects(self):
         params = StdioServerParameters(command=sys.executable, args=[str(SERVER)])
         async with Client(params) as client:

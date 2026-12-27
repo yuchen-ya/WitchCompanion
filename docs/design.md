@@ -1,6 +1,6 @@
 # AI 队友如何看局、交流和行动
 
-[启动说明](../README.md) · [产品目标](goals.md) · [知识库](knowledge.md) · [原版接口](game-api.md) · [验收进度](playtest.md)
+[启动说明](../README.md) · [产品目标](goals.md) · [知识库](knowledge.md) · [原版接口](game-api.md) · [验收进度](playtest.md) · [MCP 快照字段与测量](mcp-context-plan.md)
 
 ## 接入与权限
 
@@ -18,6 +18,12 @@ uv run --python 3.12 --script scripts/companion_mcp.py
 ```
 
 默认参数是 `--seat companion --session build/session`。队友服务只能操作队友本人。不接受请求指定执行人。真人开房、准备自己的角色、选择遭遇和出发。战斗目标另由各席按原版规则指定。
+
+### 工具结果与按需查询
+
+当前源码的 stdio、本机 HTTP 和隔离调试席都使用同一套[快照字段](mcp-context-plan.md)。工具结果中的 `content[0].text` 是无缩进 JSON，解析后与 `structuredContent` 相同。客户端选取其中一份即可。
+
+行动和等待回执带最新候选，`hints` 按当前阶段或动作提供提示。`get_state()` 无参数，在大厅会重新展开当前可见的职业、伙伴和天赋说明。大厅不附 `definitions`。用 `get_definitions(ids)` 批查静态资料，用 `get_build()` 读本席完整构筑，用 `get_history()` 查可见事件原文。文字和表情只回队列结果，见[聊天、接管与恢复](#聊天接管与恢复)。
 
 <a id="host-debug"></a>
 
@@ -38,18 +44,18 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 1. 调用 `get_state()`，确认 `connected` 和 `seat_available`，核对 `run_id`、`battle_id`、`seat`。`seat` 指向 `host` 或 `companion` 中的本席状态，另一字段只提供队友概况。
 2. 用 `claim_seat()` 领取当前席位。确认 `seat_claimed`，读取 `actions` 和 `decision_id`。没有候选时用 `wait_for_change(after_revision, timeout_seconds=20)` 等待，超时可设 0 到 60 秒。等待不会暂停游戏。
 3. 从当前候选中选一个动作，调用 `submit_action(decision_id, action)`。只传 `kind` 及该动作需要的 `instance_id`、`target_id`、`instance_ids`、`price`。牌面费用、定义和整张目标列表属于观察数据，无需回传。
-4. 每次操作后直接读取回执中的本席状态、队友概况、近期事件和新候选。`decision_ready=true` 时用返回的 `decision_id` 和 `actions` 继续决策。用 `get_history()` 回看本场可见事件，可按回合筛选。结束时调用 `release_seat()`。
+4. 每次行动后直接读取回执中的本席状态、队友概况、近期事件和新候选。`decision_ready=true` 时用返回的 `decision_id` 和 `actions` 继续决策。用 `get_history()` 回看本场可见事件，可按回合筛选。结束时调用 `release_seat()`。
 
 遇到 `snapshot_status=unavailable`，本次暂时读不到快照，控制权归属未知。暂停写操作，等状态恢复后先核对上次动作，不要重新领席或重发请求。
 
 两端同局在线时，`connected` 为真。若队友已进入战斗等待，自己仍在事件页，`synced` 暂为假，队友数据未知，双方不能聊天。此时仍可领取本席并按 `actions` 结束当前事件。等待方不能代点。进入 `joining` 即禁聊，战斗序号在原版确认开战后才递增。
 
-例如[模拟对局](example-state.json)中房主在本回合第 1.38 秒打出防御，魔能归零。队友手中两张法杖敲头，`a1` 需 1 点魔能、造成 5 点伤害，`a2` 为 0 费、造成 7 点伤害。若决定用后者攻击 6 血的 `m1`，则向 `submit_action` 传入以下参数。
+例如[模拟对局](example-state.json)中房主在本回合第 1.38 秒打出魔能屏障，当前魔能为 0。队友手中两张法杖敲头，`a1/-101` 需 1 点魔能、造成 5 点伤害，`a2/-102` 为 0 费、造成 7 点伤害。若决定用后者攻击 6 血的 `m1`，则向 `submit_action` 传入以下参数。
 
 ```json
 {
   "decision_id": "demo-b1-c7",
-  "action": {"kind": "play_card", "instance_id": "a2", "target_id": "m1"}
+  "action": {"kind": "play_card", "instance_id": "a2/-102", "target_id": "m1"}
 }
 ```
 
@@ -128,6 +134,8 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 表中为 `action.kind`。实际支持范围以当前席位和界面返回的候选为准。下表不代表各个界面已完成实测。
 
+`phase=deck` 下的 `actions` 可能同时包含普通候选和带 `offers` 的行。遇到 `actions[].offers` 时，从中选一个 `kind`，沿用所在行的 `instance_id`。移动只传这两项，分解或出售另传所选项的 `price`（含 0）。不要提交整行或 `expected_gain`。见[牌组示例](mcp-context-plan.md#deck)。
+
 | 时机 | 动作 | 要点 |
 | --- | --- | --- |
 | 大厅与地图 | `choose_career`、`configure_build`、`ready`、`map_ready` | 选择本席职业、构筑和准备状态。 |
@@ -160,8 +168,10 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 ## 如何解读状态
 
+**战斗快照**　`play_card` 省去的定义和费用看同帧本席同 `instance_id` 的手牌。`required_power` 是门槛，`cost` 是预计扣费。出牌仍用完整实例和最新目标。单位状态的共享字段见本帧 `definitions`。`visible_change` 中的 `status_changes` 按定义记录前后层数，`null` 表示该侧无此状态，0 表示零层。详见[战斗字段与例外](mcp-context-plan.md#battle)。
+
 - **开局与当前构筑**　`get_build()` 只返回本席的实际开局 `starting_build`、当前构筑 `current_build` 和启用卡包。构筑包括职业、技能、携带和备选卡牌、火漆、遗物和祝福。未知项返回 `null`。战斗快照保留本席已装备遗物，地图阶段仍可核对模式、难度、词条和楼层。
-- **定义与实例**　`definition_id` 关联原版资料。可随时调用 `lookup_game(query, offset=0)`、`get_definitions(ids)`。战斗中用 `instance_id` 指定当前可操作的实例。手牌和出牌记录中的 `card_id` 对应底层卡牌，重抽或变形后可能有多个界面实例共用它。同一张牌多次打出时，按 `submission_seq` 关联各次结算。优先参考实时 `effect`、`cost`、`required_power` 和层数。
+- **定义与实例**　`definition_id` 关联原版资料。可随时调用 `lookup_game(query, offset=0)`、`get_definitions(ids)`。战斗中用 `instance_id` 指定当前可操作的实例。`card_id` 对应底层卡牌，重抽或变形后可能有多个界面实例共用它。仅当本席手牌省去 `card_id` 时，可从 `instance_id` 最后一个斜杠前读取该值。同一张牌多次打出时，按 `submission_seq` 关联各次结算。优先参考实时 `effect`、`cost`、`required_power` 和层数。
 - **队伍等待**　`waiting_for_team=true` 表示本席已提交个人事件，或原版顶栏亮起本席的就绪标记。可用 `wait_for_change` 等待地图变化。不会显示另一席的私人选项，也不代替任何人准备。
 - **焚毁与仪式**　本席的 `burned` 带卡牌身份。队友的焚毁和超频记录省略卡牌身份，保留事件和可观察的数值变化。可见仪式提示含当前超魔时，状态的 `overmagic` 表示实际进度，`stacks` 表示层数。
 - **战斗信息**　本席的快照提供手牌、资源、技能冷却和候选。队友概况提供职业、生命、护盾、魔能、状态和是否结束行动，双方不同步时为 `null`。本席 `hand` 为 `[]` 表示已知空手。敌人仅显示公开意图和箭头。主动选牌窗口的 `selection_cards` 按实例 ID 排序。按 `targets` 中的实例匹配本席、`allies` 和 `enemies`，结合 `relation`（`self`、`ally`、`enemy`）、`kind`、名称和状态选择目标。目标顺序不代表推荐顺序。
@@ -177,8 +187,10 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 游戏取件时复核本局、当前控制人、有效期、战斗序号与战斗状态。已过期、换局、失去控制或跨战斗的请求会失效。文字送达后出现在 `messages`，表情实际显示后出现在 `recent_emotes`。
 
+两个社交工具只返回队列结果与连接、席位、决策窗口等核对信息，不带快照或 `revision`。仅在同局、连接正常、仍持席、快照有效且非空 `decision_id` 未变时沿用上一次已就绪的候选。等待用上次状态的 `revision`，避免漏掉同时到达的消息。
+
 非战斗时真人用房主窗口的队伍聊天，智能体用 `send_message(text)` 发送单行文字，最多 240 个 UTF-16 代码单元。消息不依赖出牌窗口。双方阶段不一致、进战等待、动画、敌方行动、插入选牌、倒下和结算期间均停止文字交流，未送达的消息不会补发到战后。每条消息保留发送时的 `character_name`，切换角色只改变后续消息和会话标题。 房主键盘输入的消息标记为 `manual_input=true`，气泡署名“我”。房主 AI 和队友 AI 都用各自发言时的角色名。真人发言可以唤醒正在控制房主席位的模型，模型自己的发言不唤醒自己。
 
-领席后，`emotes` 单独列出本席可发的原版表情。工具 `send_emote` 只接收 `emote` 对象中的 `instance_id`，不接收文字、目标、贴图路径或策略指令。`recent_emotes` 按本端显示顺序记录来源、角色、表情名和战斗阶段。两席的实例编号不同。被遮挡、处于冷却或换了面板时，重读候选后再决定。
+`emotes` 是本席可发表情的实例号到名称的映射，未领席或无可用项时为 `{}`。同名不同实例可分别发送。重复实例号、缺少有效实例号或名称的项不能发送。工具 `send_emote` 只接收 `emote` 对象中的 `instance_id`，不接收文字、目标、贴图路径或策略指令。`recent_emotes` 按本端显示顺序记录来源、角色、表情名和战斗阶段。两席的实例编号不同。被遮挡、处于冷却或换了面板时，重读候选后再决定。
 
 若工具退出或连接断开，游戏端在心跳过期后约 5 秒交还控制。需要人工处理时按[启动说明](../README.md)唤回队友窗口并接管。恢复后先读本局状态，核对未结算动作和强制选择，再重新领取席位。断线不触发自动结束回合。

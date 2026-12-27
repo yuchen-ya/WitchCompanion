@@ -21,6 +21,16 @@ SEATS = ("host", "companion")
 READS = {"get_state", "get_history", "lookup_game", "get_definitions", "wait_for_change"}
 
 
+def hand_values(cards):
+    # The public hand omits a physical ID recoverable from the Unity instance.
+    # Compare live gameplay values across the two representations, independent of markup.
+    return [
+        (card["instance_id"], card.get("card_id", card["instance_id"].rpartition("/")[0]),
+         card["definition_id"], card["cost"], card["required_power"], card.get("seal"))
+        for card in cards
+    ]
+
+
 def window(directory, state):
     # The observer never claims a seat. Confirm animation flags on both clients and
     # the existing controller's actual playable cards, which read-only MCP hides.
@@ -33,13 +43,18 @@ def window(directory, state):
                 or data.get("selection") or not state[seat]):
             return None
         player = state[seat]
-        if seat != state["seat"]:
-            if "hand" in player:
-                raise AssertionError("Another seat's hand is visible")
-        elif (not isinstance(player.get("hand"), list) or player.get("pending_cards") != 0
-              or player["hand"] != data["player"].get("hand")):
-            return None
         snapshots[seat] = {k: data.get(k) for k in ("decision_id", "actions", "events", "emotes", "recent_emotes")}
+        if seat != state["seat"]:
+            if "hand" in player or "pending_cards" in player:
+                raise AssertionError("Another seat's private draw state is visible")
+            continue
+        native = data["player"]
+        if (not isinstance(player.get("hand"), list) or not isinstance(native.get("hand"), list)
+                or player.get("pending_cards") != 0 or native.get("pending_cards") != 0
+                or hand_values(player["hand"]) != hand_values(native["hand"])):
+            return None
+        # Check both raw and public cards for changes across repeated reads.
+        snapshots[seat]["hand"] = native["hand"]
     return snapshots
 
 

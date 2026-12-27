@@ -16,6 +16,7 @@ try
     LockedJournal(new SessionFiles(directory.FullName), directory.FullName);
     NativeParty(directory);
     CopyMcpSetup(directory);
+    WorkshopPreparation(directory);
 }
 finally
 {
@@ -57,6 +58,30 @@ static void CopyMcpSetup(DirectoryInfo directory)
             McpLink.Prompt(number).Contains($"ai{number}"), "Wrong seat or MCP launch arguments");
     }
     Console.WriteLine("Per-seat and full-party MCP clipboard data passed");
+}
+
+static void WorkshopPreparation(DirectoryInfo directory)
+{
+    string project = directory.CreateSubdirectory("workshop").FullName;
+    string root = Path.Combine(project, "build", "native");
+    string scripts = Directory.CreateDirectory(Path.Combine(project, "scripts")).FullName;
+    var setup = new WorkshopSetup(project, "test", project, root);
+    for (int i = 1; i <= 3; i++)
+    {
+        Directory.CreateDirectory(Path.Combine(root, "session", $"ai{i}"));
+        string client = Path.Combine(root, "clients", $"ai{i}");
+        string mod = Path.Combine(client, WorkshopSetup.GameName + "_Data", "Mods", "WitchCompanion", "Scripts");
+        Directory.CreateDirectory(mod);
+        File.WriteAllText(Path.Combine(client, WorkshopSetup.GameName + ".exe"), "");
+        File.WriteAllText(Path.Combine(mod, "Entry.dll"), "");
+    }
+    foreach (string module in new[] { "companion_mcp.py", "companion_bridge.py", "knowledge.py", "knowledge_mcp.py" })
+        File.WriteAllText(Path.Combine(scripts, module), "");
+    File.WriteAllText(Path.Combine(root, "workshop-ready.txt"), "test");
+    Require(!setup.Prepared(), "Accepted a same-version workspace missing the decision view module");
+    File.WriteAllText(Path.Combine(scripts, "companion_compact.py"), "");
+    Require(setup.Prepared(), "Restoring the missing decision view module did not restore readiness");
+    Console.WriteLine("Workshop MCP workspace readiness passed");
 }
 
 static void Camp()

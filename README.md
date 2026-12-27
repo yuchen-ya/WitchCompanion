@@ -16,7 +16,9 @@
 
 ![四人队伍在地图上选择遭遇，AI 队友在左下角的「队伍交谈」里商量打法](docs/assets/map-chat.jpg)
 
-**0.5.5 已发布至 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483)。** 推荐直接订阅工坊版；开发者或希望自行构建的读者可[从源码安装](#使用自己的存档)。请只启用其中一个版本。
+推荐订阅 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483)，也可[从源码安装](#使用自己的存档)。请只启用其中一个版本。
+
+**升级到 0.6.0**　新版减少了 MCP 反复发送的战况和配装信息。更新后在房主大厅点「只准备，稍后手动添加」，按原档案编号加回队友并[重新连接](docs/workshop-install.md#从-05x-升级)。自定义客户端需按[新版字段](docs/mcp-context-plan.md)更新解析器，`get_state()` 无需参数。
 
 ## 第一次带 AI 开房
 
@@ -56,6 +58,7 @@
 
 | Windows · Steam Build `27595138` | 已验证的场景 |
 | --- | --- |
+| [0.6.0 离线回归](docs/mcp-context-plan.md#离线回归) | C# 契约、stdio、本机 HTTP 和知识库测试通过。房主与队友席使用模拟快照，未复测实机整局。 |
 | [0.5.5 私有工坊订阅版](docs/playtest.md#private-055) | 隔离双席由测试程序控制。第 4 层续档、战斗、领奖和回图通过，57 次出牌均有对应生效记录。此版未复测真人房主带三席通关。 |
 | [0.5.4 真人房主与三名 AI](docs/playtest.md#steam-clear-054) | 从第 13 层继续，10 战全胜，击败第 32 层魔王，四席完成胜利结算并返回大厅。 |
 
@@ -95,7 +98,7 @@ uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/ses
 
 [游戏端](src/Entry/NativeRoom.cs)通过本机回环把各副本接入房间。[MCP 服务](scripts/companion_mcp.py)通过各席独立的会话目录读写快照、操作请求和回执。智能体先用 `get_state` 读取状态、用 `claim_seat` 领取席位，并可按需调用 `get_build`、`get_piles`、`get_teammates` 和 `get_history` 获取完整构筑、本席牌堆、公开队友面板与历史记录。服务内置只读知识库查询。
 
-- [交互协议与 MCP 工具](docs/design.md) · [原版接口](docs/game-api.md) · [游戏知识库](docs/knowledge.md) · [战斗规则](docs/rules.md)
+- [交互协议与 MCP 工具](docs/design.md) · [MCP 快照字段与离线测量](docs/mcp-context-plan.md) · [原版接口](docs/game-api.md) · [游戏知识库](docs/knowledge.md) · [战斗规则](docs/rules.md)
 - [项目目标](docs/goals.md) · [实测记录](docs/playtest.md) · [构建、测试与问题反馈](CONTRIBUTING.md) · [工坊打包与发布检查](docs/release.md)
 
 项目源码采用 [MIT 许可证](LICENSE)。工坊包附带的 `Mono.Cecil.dll` 也采用 [MIT 许可证](scripts/Mono.Cecil.LICENSE.txt)。游戏程序集和数据表由玩家本机的 Steam 安装提供。
