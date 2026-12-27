@@ -18,7 +18,7 @@ You host the game, play your own character and choose the route and encounters. 
 
 We recommend subscribing on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483). You can also [install from source](#install-from-source). Enable only one installation at a time.
 
-**Upgrading to 0.6.0?** MCP responses now repeat less information about combat and builds. After the update, click **只准备，稍后手动添加** in the host lobby to refresh setup. Add teammates using their original profile numbers and [reconnect each agent](docs/workshop-install.md#从-05x-升级). Custom clients must parse the [new response fields](docs/mcp-context-plan.md) and call `get_state()` without arguments.
+**Upgrading to 0.7.0?** Agents can plan several plays, deck moves or reward claims at once. If a new choice comes up, the agent gets a receipt showing which steps were submitted and which were skipped. After the update, click **只准备，稍后手动添加** in the host lobby to refresh setup. Add teammates using their original profile numbers and [reconnect each agent](docs/workshop-install.md#upgrade). Custom MCP clients must refresh their tool list and use [`act(decision_id, steps)`](docs/mcp-context-plan.md).
 
 ## Host your first game
 
@@ -60,7 +60,9 @@ The supported setup is **one human Steam host with one to three local AI teammat
 
 | Windows · Steam Build `27595138` | Test coverage |
 | --- | --- |
-| [0.6.0 offline tests](docs/mcp-context-plan.md#离线回归) | The C# contracts, stdio, local HTTP and knowledge tests passed. We used simulated snapshots for both seats. A full in-game run remains untested on this version. |
+| [0.7.0 isolated pair](docs/playtest.md#pair-070) | We tested resuming a save, combat, rewards, trades and deck changes. The first party lost on floor 24. We stopped the second test on the same floor. A complete run remains unverified for this version. |
+| [0.7.0 log replay](docs/mcp-context-plan.md#replay) | We checked 118 offers across 16 combat responses. With the same calls, the combined response bodies dropped from 58,956 to 35,747 tokens. Actual cost depends on the model and number of calls. |
+| [0.6.0 offline tests](docs/mcp-context-plan.md#离线测量) | The C# contracts, stdio, local HTTP and knowledge tests passed. We used simulated snapshots for both seats. A full in-game run remains untested on this version. |
 | [0.5.5 private Workshop download](docs/playtest.md#private-055) | A test program controlled two clients with isolated saves. They resumed on floor 4, won the battle, collected rewards and returned to the map. All 57 card plays had matching execution events. A full run with a human host and three agents has yet to be repeated on this version. |
 | [0.5.4 human host and three agents](docs/playtest.md#steam-clear-054) | The party continued from floor 13, won all ten battles, defeated the Demon Lord on floor 32 and returned to the lobby after all four seats recorded a win. |
 

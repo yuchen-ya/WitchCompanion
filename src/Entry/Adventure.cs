@@ -31,6 +31,8 @@ internal sealed partial class Adventure
     private int deckOpenedFrame = -1;
     private int relicChangeFrame = -1;
     private readonly HashSet<Transform> claimed = new();
+    private BattleRewardsUI? rewardsPanel;
+    private readonly JArray cardGroups = new();
     private GameExitUI? settlement;
     private readonly AdventureTransitions transitions = new();
     private static readonly FieldInfo Evaluated = typeof(GameExitUI).GetField("hasEvaluated", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -211,7 +213,17 @@ internal sealed partial class Adventure
                 state["animating"] = true;
                 return;
             }
-            if (Blessing(rewards.transform, state) || rewards.itemList == null) return;
+            if (Blessing(rewards.transform, state))
+            {
+                // Only previously visible groups on this panel can be named for a
+                // later step. They are not clickable during the blessing choice.
+                if (rewardsPanel == rewards && cardGroups.Count != 0)
+                    state["after_blessing_cards"] = cardGroups.DeepClone();
+                return;
+            }
+            rewardsPanel = rewards;
+            cardGroups.Clear();
+            if (rewards.itemList == null) return;
             state["card_rewards_remaining"] = rewards.CardCount;
             foreach (var item in rewards.itemList.GetComponentsInChildren<PointUse>())
             {
@@ -223,6 +235,7 @@ internal sealed partial class Adventure
                 bool card = item.RewardType == "Bless" &&
                     item.transform.Find("Normal/texts/Icon").GetComponent<Image>().sprite == rewards.cardIcon;
                 reward["reward_type"] = card ? "Card" : item.RewardType;
+                if (card) cardGroups.Add(Option(item, (string)reward["text"]!));
                 if (item.dataConfig != null) reward["definition_id"] = item.dataConfig.data["Id"];
                 if (item.RewardType == "Relic") reward["destination"] = RelicDestination;
                 if (item.RewardType == "Money" && int.TryParse(item.itemDescription, out int displayed))

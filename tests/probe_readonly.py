@@ -21,38 +21,36 @@ SEATS = ("host", "companion")
 READS = {"get_state", "get_history", "lookup_game", "get_definitions", "wait_for_change"}
 
 
-def hand_values(cards):
-    # The public hand omits a physical ID recoverable from the Unity instance.
-    # Compare live gameplay values across the two representations, independent of markup.
-    return [
-        (card["instance_id"], card.get("card_id", card["instance_id"].rpartition("/")[0]),
-         card["definition_id"], card["cost"], card["required_power"], card.get("seal"))
-        for card in cards
-    ]
-
-
 def window(directory, state):
     # The observer never claims a seat. Confirm animation flags on both clients and
     # the existing controller's actual playable cards, which read-only MCP hides.
     snapshots = {}
     for seat in SEATS:
         data, _ = read_json(directory / f"{seat}.json")
+        player = state["self"] if seat == state["seat"] else state.get(seat)
+        if seat not in state and seat != state["seat"]:
+            player = next((unit for unit in state.get("allies", []) if unit.get(seat)), None)
         if (not data or data.get("seat") != seat or data.get("connected") is not True
                 or any(data.get(k) != state.get(k) for k in ("run_id", "battle_id", "round", "stage"))
                 or data.get("in_battle") is not True or data.get("animating") is not False
-                or data.get("selection") or not state[seat]):
+                or data.get("selection") or not player):
             return None
-        player = state[seat]
         snapshots[seat] = {k: data.get(k) for k in ("decision_id", "actions", "events", "emotes", "recent_emotes")}
         if seat != state["seat"]:
-            if "hand" in player or "pending_cards" in player:
+            if "hand" in player or "hand_count" in player or "pending_cards" in player:
                 raise AssertionError("Another seat's private draw state is visible")
             continue
         native = data["player"]
-        if (not isinstance(player.get("hand"), list) or not isinstance(native.get("hand"), list)
+        # The observer owns no window. Every visible card must be inactive and retain its slot.
+        hand = state.get("inactive", {}).get("hand", [])
+        if (state["actions"] or not isinstance(native.get("hand"), list)
                 or player.get("pending_cards") != 0 or native.get("pending_cards") != 0
-                or hand_values(player["hand"]) != hand_values(native["hand"])):
+                or player.get("hand_count") != len(hand) or len(hand) != len(native["hand"])):
             return None
+        for slot, (card, item) in enumerate(zip(hand, native["hand"]), 1):
+            if (card["slot"], card["id"], card["cost"], card.get("required_power", card["cost"]), card.get("seal")) != (
+                    slot, item["definition_id"], item["cost"], item["required_power"], item.get("seal")):
+                return None
         # Check both raw and public cards for changes across repeated reads.
         snapshots[seat]["hand"] = native["hand"]
     return snapshots
@@ -81,14 +79,14 @@ async def probe(client, directory, seat):
     if not first["synced"] or not first.get("in_battle") or first.get("stage") != "player":
         return report | {"reason": "需要双方均已接入且处于战斗玩家阶段"}
     start = window(directory, first)
-    if not start or first[seat].get("ended") is not False:
+    if not start or first["self"].get("ended") is not False:
         return report | {"reason": "有动画、待结算牌、选牌、已结束行动或两端快照不完整"}
 
-    report["hands"] = {seat: costs(first[seat]["hand"])}
+    report["hands"] = {seat: costs(start[seat]["hand"])}
     playable = {a["instance_id"] for a in start[seat]["actions"] or [] if a["kind"] == "play_card"}
-    report["playable"] = costs([c for c in first[seat]["hand"] if c["instance_id"] in playable])
-    history = await read("get_history")
-    ids = list(dict.fromkeys(c["definition_id"] for c in first[seat]["hand"]))
+    report["playable"] = costs([c for c in start[seat]["hand"] if c["instance_id"] in playable])
+    history = await read("get_history", details=True)
+    ids = list(dict.fromkeys(c["definition_id"] for c in start[seat]["hand"]))
     definitions = await read("get_definitions", ids=ids)
     lookup = await read("lookup_game", query="检定")
     report.update(definitions=len(definitions["definitions"]), missing=definitions["missing"],
@@ -112,7 +110,7 @@ async def probe(client, directory, seat):
     final = await read("wait_for_change", after_revision=first["revision"], timeout_seconds=1)
     compare(final)
     report["timed_out"] = final["timed_out"]
-    if history != await read("get_history"):
+    if history != await read("get_history", details=True):
         changed.add("history")
     if changed or not final["timed_out"]:
         return report | {"changed": sorted(changed), "reason": "窗口发生变化，无法排除其他操作或结算。请暂停行动并核对记录"}

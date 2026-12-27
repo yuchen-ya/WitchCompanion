@@ -18,7 +18,9 @@ internal sealed partial class Battle
     private static readonly MethodInfo NextSpells = typeof(StatusManager).GetMethod(
         "GetAllDharmasNextCardIds", BindingFlags.Static | BindingFlags.NonPublic)!;
     internal bool Joining => joining != null && joining == FightManager.Instance;
+    private FightUI? animatingScreen;
     internal bool NeedsRefresh => refreshRequested ||
+        (animatingScreen != null && !animatingScreen.NowAnimation && animatingScreen.animationQueue.Count == 0 && Active) ||
         (waitingForHand && canAct && !ending && !ended && FightManager.Instance?.fightType == FightType.Player &&
             FightPlayer.Instance != null && Screen is { started: true } screen && HandReady(screen));
 
@@ -37,6 +39,7 @@ internal sealed partial class Battle
     internal void Capture(JObject state, JObject player, JArray actions)
     {
         refreshRequested = waitingForHand = false;
+        animatingScreen = null;
         var manager = FightManager.Instance;
         var screen = Screen;
         var local = FightPlayer.Instance;
@@ -82,7 +85,9 @@ internal sealed partial class Battle
         foreach (var key in new[] { "popularity", "Soul", "Sin", "DoomPower" })
             if (RoleTable.Instance.SpecialVarMap.TryGetValue(key, out var value)) resources[key] = value;
         player["resources"] = resources;
-        state["animating"] = screen.NowAnimation || screen.animationQueue.Count != 0;
+        bool animating = screen.NowAnimation || screen.animationQueue.Count != 0;
+        state["animating"] = animating;
+        if (animating) animatingScreen = screen;
         player["hand"] = new JArray(Hand().Select(DescribeCard));
         // DrawEffect adds the card to the hand before enabling its input.
         // Other cards are still playable while this animation runs.

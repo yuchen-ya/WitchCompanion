@@ -342,7 +342,8 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             }
         }
         if (ready)
-            decision.Refresh($"{run}/{battleNumber}/{state["phase"]}/{state["round"]}/{state["stage"]}/{battle.HealthInterruption}", actions);
+            decision.Refresh($"{run}/{battleNumber}/{state["phase"]}/{state["round"]}/{state["stage"]}/{battle.HealthInterruption}/" +
+                state["after_blessing_cards"]?.ToString(Formatting.None), actions);
         state["actions"] = actions;
         state["decision_id"] = ready ? decision.Id : null;
         state["owner"] = owner;
@@ -384,8 +385,12 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         Release();
     }
 
-    private static JObject Receipt(string? id, string status) =>
-        new() { ["request_id"] = id, ["status"] = status };
+    private static JObject Receipt(string? id, string status, string? reason = null)
+    {
+        var receipt = new JObject { ["request_id"] = id, ["status"] = status };
+        if (reason != null) receipt["reason"] = reason;
+        return receipt;
+    }
 
     private JObject? Handle(JObject cmd, JObject state, bool ready, string? socialKind = null)
     {
@@ -409,11 +414,12 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         }
         else if (kind is "send_message" or "send_emote")
             return Receipt(id, "rejected");
-        if ((string?)cmd["run_id"] != run || !requests.Add(id) ||
-            !long.TryParse(cmd["expires_ms"]!.ToString(), out var expires))
-            return Receipt(id, "stale");
+        if ((string?)cmd["run_id"] != run) return Receipt(id, "stale", "run_changed");
+        if (!requests.Add(id)) return Receipt(id, "stale", "duplicate_request");
+        if (!long.TryParse(cmd["expires_ms"]!.ToString(), out var expires))
+            return Receipt(id, "stale", "invalid_expiry");
         if (manual || client.Length == 0 || (cmd["text"] != null && kind != "send_message"))
-            return Receipt(id, "rejected");
+            return Receipt(id, "rejected", manual ? "manual_control" : "invalid_command");
 
         bool expired = expires <= SessionFiles.Now;
         if (!expired && kind == "release_seat" && owner == client)
@@ -426,7 +432,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             // The sender spends a decision when it publishes a command, even on a stale receipt.
             if (owner == client && cmd["decision_id"]?.Type == JTokenType.String &&
                 (string?)cmd["decision_id"] == decision.Id) decision.Clear();
-            return Receipt(id, "stale");
+            return Receipt(id, "stale", expired ? "expired" : "seat_unavailable");
         }
         if (kind == "claim_seat" && owner == null)
         {
@@ -435,7 +441,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             leaseUntil = SessionFiles.Now + SessionFiles.LifetimeMs;
             return Receipt(id, "ok");
         }
-        if (owner != client) return Receipt(id, "rejected");
+        if (owner != client) return Receipt(id, "rejected", "seat_not_claimed");
         if (kind is "get_piles" or "get_teammates")
         {
             if (cmd["decision_id"]?.Type is not (null or JTokenType.Null) || cmd["instance_id"] != null ||
@@ -473,11 +479,11 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         if (cmd["decision_id"]?.Type != JTokenType.String ||
             (cmd["instance_id"] != null && cmd["instance_id"]!.Type != JTokenType.String))
             return Receipt(id, "rejected");
-        string? failure = decision.Check(cmd, (JArray)state["actions"]!);
+        string? failure = decision.Check(cmd, (JArray)state["actions"]!, out string reason);
         if (failure != null)
         {
             if ((string?)cmd["decision_id"] == decision.Id) decision.Clear();
-            return Receipt(id, failure);
+            return Receipt(id, failure, reason);
         }
 
         // Consume before entering native code, including synchronous event callbacks.
@@ -496,7 +502,13 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             // control. It belongs only to the originating GameExitUI instance.
             settlementRun = run;
         }
-        return Receipt(id, result);
+        return Receipt(id, result, result switch
+        {
+            "stale" => "native_state_changed",
+            "rejected" => "native_rejected",
+            "unconfirmed" => "native_unconfirmed",
+            _ => null
+        });
     }
 
     private static bool ValidText(JToken? value) =>

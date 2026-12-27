@@ -67,6 +67,7 @@ internal sealed class AiParty
         host.Remove("selection_cards");
         host.Remove("card_reward");
         host.Remove("card_rewards_remaining");
+        host.Remove("after_blessing_cards");
         host.Remove("deck_blockers");
         host.Remove("enchantment");
         host.Remove("actions");

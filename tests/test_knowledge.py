@@ -22,6 +22,16 @@ def terms(entry):
 
 
 class KnowledgeTest(unittest.IsolatedAsyncioTestCase):
+    def test_state_resolves_action_skill_intent_and_status_but_not_unit_targets(self):
+        example = SERVER.parents[1] / "docs" / "example-state.json"
+        output = subprocess.check_output([sys.executable, SERVER.with_name("knowledge.py"), "--state", example])
+        result = json.loads(output)
+        self.assertEqual(set(result["definitions"]), {
+            "card_1", "card_2", "card_4", "career_1", "career_14", "careercard_18", "careercard_19",
+            "relic_1", "enemy_10001", "enemycard_defence", "buff_toxin",
+        })
+        self.assertEqual(result["missing"], [])
+
     def test_state_finds_removed_status_in_visible_change(self):
         change = {"instance_id": "m1", "status_changes": {"buff_weak": [2, None]}}
         state = {"recent_events": [{"event": "visible_change", "changes": [change]}]}
@@ -36,7 +46,7 @@ class KnowledgeTest(unittest.IsolatedAsyncioTestCase):
     async def test_card_costs_and_delayed_effects(self):
         params = StdioServerParameters(command=sys.executable, args=[str(SERVER)])
         async with Client(params) as client:
-            result = await client.call_tool("lookup_game", {"query": "魔能之心"})
+            result = await client.call_tool("lookup_game", {"query": "魔能之心", "details": True})
             self.assertFalse(result.is_error, result.content)
             heart = result.structured_content["results"][0]
             self.assertEqual(heart["Expend"], 2)
@@ -44,6 +54,10 @@ class KnowledgeTest(unittest.IsolatedAsyncioTestCase):
 
             ids = ["timekeeper_12", "timekeeper_11", "Crowdfundingcard_74", "careercard_14"]
             result = await client.call_tool("get_definitions", {"ids": ids})
+            summaries = result.structured_content["definitions"]
+            self.assertTrue(all("related_terms" not in entry for entry in summaries.values()))
+            self.assertEqual(set(summaries), set(ids))
+            result = await client.call_tool("get_definitions", {"ids": ids, "details": True})
             self.assertFalse(result.is_error, result.content)
             definitions = result.structured_content["definitions"]
             self.assertEqual(set(definitions), set(ids))

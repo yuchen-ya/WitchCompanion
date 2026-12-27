@@ -85,7 +85,7 @@ RuntimeGameplayAutomationService.GetLegalActions()
 
 ## 指令到达与状态刷新
 
-空闲时 `CompanionDriver.Update` 约每 120 毫秒采样一次。已联机且由模型控制时，主线程可提前检查本席是否有待处理指令。`StartRoundEnd`、`ActionAfter`、牌堆选择窗口开关和手牌恢复可操作也会触发提前采样。每次执行前仍检查当前连接、控制权、决策编号和实际候选。
+空闲时 `CompanionDriver.Update` 约每 120 毫秒采样一次。已联机且由模型控制时，主线程可提前检查本席是否有待处理指令。`StartRoundEnd`、`ActionAfter`、牌堆选择窗口开关、手牌恢复可操作和已观察到的演出队列转空也会触发提前采样。每次执行前仍检查当前连接、控制权、决策编号和实际候选。
 
 操作后重新采集本席状态，先发布快照，再写对应请求的回执。技能脚本返回的同一帧可能还没有选牌窗口，此时清掉旧候选并尽快复查。`DeckUI.CreateDeckMenuForSelect` 刚执行时，允许提前完成的按钮可能尚未就绪。下一帧再读取 `min`、`max` 和 `early_finish`，避免把可选 0 至 1 张误报为必选 1 张。
 
@@ -93,7 +93,7 @@ RuntimeGameplayAutomationService.GetLegalActions()
 
 ## 本席手牌和公开出手时机
 
-- `FightUI.ProcessCreateCardQueueAsync` 分帧建立手牌。`CommonCardItem.DrawEffect` 和 `AttackCardItem.DrawEffect` 在牌已入手后才重新启用输入。只看建牌队列是否为空，会在中间窗口提交并收到 `stale`。连出下一张时检查本席 `hand_ready`，沿用每张一次的 `DecisionWindow` 和原版出牌路径。单张操作仍可使用当前已启用的其他牌。
+- `FightUI.ProcessCreateCardQueueAsync` 分帧建立手牌。`CommonCardItem.DrawEffect` 和 `AttackCardItem.DrawEffect` 在牌已入手后才重新启用输入。只看建牌队列是否为空，会在中间窗口提交并收到 `stale`。连出下一张时检查本席 `hand_ready`，沿用每张一次的 `DecisionWindow` 和原版出牌路径。0.7.0 的 `act` 要等本席手牌就绪，独立的 `Deck` 选择窗口除外。
 - 本席的 `BurnCard{InstanceId}` 可来自 `CardItem.InternalBurning` 或 `ScriptExecutor.BurnCardByData`。只从已触发的 `BurnData.data` 记录牌的身份，不读抽牌顺序。吞噬可能复用动画，不能按动画判断焚毁。可见仪式只在本地化说明有 `{ThisCount}` 占位时读取这一个数字，不调用会运行脚本的 `UpdateTooltip`。
 
 - `TopStatusItem → QueryDeck → OutDeckUIData` 传递携带与备选卡牌。Mod 从本席 `FightUI.cardItemList` 采集手牌，供本席 MCP 读取。职业技能可能把多张手牌变成同一个 `DataConfig`，因此可操作 ID 同时包含 `DataConfig.InstanceID` 和本机卡牌组件实例号。
@@ -119,7 +119,7 @@ RuntimeGameplayAutomationService.GetLegalActions()
 | 事件与法术提示 | 读取已开放的事件选项 `KeywordDisplay.text` 到 `tooltip`，不执行选项脚本。万法显示的素材图标来自 `SpellChain`，`spell_chain` 保留原始顺序。第五个图标的 `next_spells` 使用原版只读 `GetAllDharmasNextCardIds`，展示可能结果，实际获得以手牌为准。 |
 | 调整牌组与换装 | `TopBarUI.OnhasCardDeckBtn`、`OutDeckUI` 和 `ShowCard.MoveItem` 对应牌组调整。`RelicItemConfig` 对应非战斗装备操作。`SafeBoxUI` 与共享的 `WarehouseUI` 权限不同，个人整备不能顺带操作公共物品。 |
 
-`sell_card` 需要当前决策的 `instance_id` 和 `price`（含 0）。候选的 `zone` 区分 `deck` / `reserve`，有铭刻时附 `seal`。菜单标价按稀有度基础价乘 `MoneyCal`，含幸运。预计到账 `expected_gain` 使用原版金币倍率 `MoneyMultiplier` 和余额上限。实测同一张牌菜单 21 金，实际收入 20 金。模型应核对成交后钱包与构筑，移动到备选仍拥有这张牌，出售才会失去它。售牌不可撤销。
+MCP 用当前 `sell_card` 行的 `ref` 和 `price`（含 0）提交，桥接按本窗候选还原原版 `instance_id`。候选的 `zone` 区分 `deck` / `reserve`，有铭刻时附 `seal`。菜单标价按稀有度基础价乘 `MoneyCal`，含幸运。预计到账 `expected_gain` 使用原版金币倍率 `MoneyMultiplier` 和余额上限。实测同一张牌菜单 21 金，实际收入 20 金。模型应核对成交后钱包与构筑，移动到备选仍拥有这张牌，出售才会失去它。售牌不可撤销。
 
 ## 整备厅
 

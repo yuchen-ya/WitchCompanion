@@ -334,14 +334,17 @@ internal sealed partial class Battle
                 if (skill == null || skill.Vars["BaseScript"] != "CommonCardItem" && target == null) return "stale";
                 int skillBefore = events.Count;
                 SkillTarget.SetValue(skill, target);
+                requestedSkill = (skill, (string)command["request_id"]!);
                 try { skill.TrueUse(); }
                 finally
                 {
+                    requestedSkill = null;
                     SkillTarget.SetValue(skill, null);
                     skill.scriptExecutor.Target = null;
                 }
                 return events.Skip(skillBefore).Any(e => (string?)e["event"] == "submitted" &&
-                    (string?)e["instance_id"] == id) ? "submitted" : "unconfirmed";
+                    (string?)e["instance_id"] == id && (string?)e["request_id"] == (string?)command["request_id"])
+                    ? "submitted" : "unconfirmed";
 
             case "choose_cards":
                 return Confirm(ui, (JArray)command["instance_ids"]!);

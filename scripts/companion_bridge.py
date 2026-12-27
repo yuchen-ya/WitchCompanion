@@ -9,7 +9,7 @@ import time
 from typing import Literal, get_args
 from uuid import uuid4
 
-from companion_compact import compact_snapshot
+from companion_compact import action_refs, compact_build, compact_history, compact_snapshot
 import knowledge
 
 
@@ -33,11 +33,13 @@ REMOVAL_PHASES = {
 }
 ACK_SECONDS = 3
 NEXT_CARD_SECONDS = 2
-FOLLOWUP_ACTIONS = {"play_card", "use_skill", "choose_cards", "overclock",
+PLAYS = {"play_card", "use_skill"}
+FOLLOWUP_ACTIONS = {"play_card", "use_skill", "choose_cards", "overclock", "eat_food",
                     "open_deck", "close_deck", "move_card", "decompose_card", "choose_enchant_card"}
 SOCIAL_REQUESTS = {"send_message", "send_emote"}
 INSPECTIONS = {"get_piles": "piles", "get_teammates": "teammates"}
 PRIVATE_PANELS = {
+    "after_blessing_cards": "blessing",
     "card_reward": "card_reward", "card_rewards_remaining": "rewards",
     "deck_blockers": "deck", "enchantment": "card_selection",
 }
@@ -142,8 +144,9 @@ def publish(path, data, *, replace):
 
 
 def find_action(actions, action):
-    return next((a for a in actions if a["kind"] == action["kind"]
-                 and a.get("instance_id") == action.get("instance_id")), None)
+    matches = [a for a in actions if a["kind"] == action["kind"]
+               and a.get("instance_id") == action.get("instance_id")]
+    return matches[0] if len(matches) == 1 else None
 
 
 def reward_available(state, action):
@@ -191,6 +194,107 @@ def check_action(actions, action):
     return None
 
 
+def resolve_plan(state, steps):
+    """Resolve exactly once, against the same ordered offers used for display."""
+    refs = action_refs(state["actions"])
+    if state.get("phase") == "deck":
+        refs["map_ready"] = {"kind": "map_ready"}
+    if state.get("phase") == "blessing":
+        refs["acknowledge_item"] = {"kind": "acknowledge_item"}
+        for group in state.get("after_blessing_cards", []):
+            refs[group["ref"]] = dict(kind="choose_reward", reward_type="Card", instance_id=group["instance_id"],
+                                      text=group["text"])
+    plan = []
+    offers = []
+    for step in steps:
+        offer = refs.get(step["ref"])
+        if not offer:
+            return [], [], "rejected"
+        action = {"kind": offer["kind"]}
+        if "instance_id" in offer:
+            action["instance_id"] = offer["instance_id"]
+        for field in ("price", "instance_ids", "target"):
+            if field in step:
+                action["target_id" if field == "target" else field] = step[field]
+        failure = check_action([offer], action)
+        if failure:
+            return [], [], failure
+        plan.append(action)
+        offers.append(offer)
+    if not plan or check_action(state["actions"], plan[0]):
+        return [], [], "rejected"
+    if len(plan) == 1:
+        return plan, offers, None
+    kinds = [a["kind"] for a in plan]
+    if len({(a["kind"], a.get("instance_id")) for a in plan}) != len(plan):
+        return [], [], "rejected"
+    if state.get("in_battle"):
+        allowed = all(kind in PLAYS for kind in kinds)
+    elif state["phase"] == "deck":
+        count = kinds.count("move_card")
+        allowed = kinds[:count] == ["move_card"] * count and kinds[count:] in (
+            [], ["close_deck"], ["close_deck", "map_ready"])
+    elif state["phase"] == "rewards":
+        allowed = (all(kind == "choose_reward" for kind in kinds)
+                   and all(row.get("reward_type") in ("Money", "Relic") for row in offers[:-1])
+                   and offers[-1].get("reward_type") in ("Money", "Relic", "Bless", "Card"))
+    elif state["phase"] == "blessing":
+        allowed = (kinds == ["choose_reward", "acknowledge_item"] or
+                   kinds == ["choose_reward", "acknowledge_item", "choose_reward"]
+                   and offers[-1].get("reward_type") == "Card")
+    else:
+        allowed = False
+    return (plan, offers, None) if allowed else ([], [], "rejected")
+
+
+def adventure_evidence(prior, state, action, offer):
+    """Use changes in this seat's build only. A missing offer alone proves no gain."""
+    before, after = prior[prior["seat"]], state[state["seat"]]
+    result = {"effect_status": "unknown"}
+    if (not before or not after or state.get("run_id") != prior["run_id"] or not state["seat_claimed"]
+            or not state["connected"] or state.get("battle_id") != prior.get("battle_id")):
+        return result
+    for field in ("money", "deck_count", "reserve_count"):
+        if field in after:
+            result[field] = after[field]
+    kind = action["kind"]
+    zone = offer.get("destination")
+    if kind == "choose_reward":
+        if prior["phase"] == "card_reward":
+            zone = "reserve"
+        elif prior["phase"] == "blessing":
+            zone = "blessings"
+        elif offer.get("reward_type") == "Money":
+            if "expected_gain" in offer and "money" in before and "money" in after:
+                result["money_delta"] = after["money"] - before["money"]
+                if result["money_delta"] == offer["expected_gain"]:
+                    result["effect_status"] = "observed"
+            return result
+        elif offer.get("reward_type") in ("Card", "Bless"):
+            if state["phase"] == {"Card": "card_reward", "Bless": "blessing"}[offer["reward_type"]]:
+                result.update(effect_status="observed", opened=state["phase"])
+            return result
+    old = before.get("current_build") or {}
+    new = after.get("current_build") or {}
+    if not zone or zone not in old or zone not in new:
+        return result
+    added = [item for item in new[zone] if item not in old[zone]]
+    if len(new[zone]) != len(old[zone]) + 1 or len(added) != 1:
+        return result
+    item = added[0]
+    if not item.get("instance_id") or offer.get("definition_id", item.get("definition_id")) != item.get("definition_id"):
+        return result
+    if kind == "move_card" or zone == "reserve":
+        if item["instance_id"] != action["instance_id"]:
+            return result
+    if kind == "move_card":
+        source = "deck" if zone == "reserve" else "reserve"
+        if source not in old or source not in new or item not in old[source] or item in new[source]:
+            return result
+    result.update(effect_status="observed", destination=zone, received=item)
+    return result
+
+
 class CompanionBridge:
     def __init__(self, directory: Path, index, seat="companion"):
         self.directory = directory
@@ -212,7 +316,9 @@ class CompanionBridge:
         self.social_revision = 0
         self.last_message = self.last_emote = None
         self.last_decision = None
+        self.pending = None
         self.busy = asyncio.Lock()
+        self.plan_lock = asyncio.Lock()
 
     def read_seat(self, seat):
         data, modified = read_json(self.directory / f"{seat}.json")
@@ -255,6 +361,7 @@ class CompanionBridge:
         battle = local.get("battle_id")
         if run and run != self.run:
             self.spent.clear()
+            self.pending = None
             self.last_message = self.last_emote = None
             self.run = run
         if run != self.state.get("run_id") or battle != self.state.get("battle_id"):
@@ -296,6 +403,10 @@ class CompanionBridge:
                     continue
                 if state.get("phase") == phase and field in local:
                     state[field] = local[field]
+        if "after_blessing_cards" in state:
+            state["after_blessing_cards"] = [
+                dict(card, ref=f"reward_card{i}") for i, card in enumerate(state["after_blessing_cards"], 1)
+            ]
         state[self.seat] = player
         state[self.other] = teammate(peer.get("player")) if synced else None
         buttons = local.get("emotes")
@@ -360,13 +471,31 @@ class CompanionBridge:
             self.state = state
             self.revision += 1
 
-    def view(self):
+    def view(self, *, raw=False):
         self.refresh()
-        return self._snapshot(detailed_lobby=True)
+        result = self._snapshot(detailed_lobby=True)
+        if raw and self.state["seat_claimed"] and self.state["connected"]:
+            player = self.state[self.seat] or {}
+            result["raw"] = dict(actions=self.state["actions"], hand=player.get("hand"), skills=player.get("skills"))
+        return result
 
     def _snapshot(self, *, detailed_lobby=False, **result):
         # Keep full builds for explicit lookup, not every draw and action receipt.
         snapshot = self.state.copy()
+        if self.state.get("snapshot_status") != "unavailable":
+            if self.released:
+                self.pending = None
+            elif self.pending and self.state["seat_claimed"]:
+                start, before, receipt = self.pending
+                self._verify(start, before, receipt)
+                snapshot["verification"] = receipt.copy()
+                if receipt["status"] == "unconfirmed":
+                    snapshot["next"] = "verify"
+                else:
+                    self.pending = None
+            if self.observed_run and self.state.get("run_id") != self.observed_run:
+                snapshot["next"] = "stop"
+                snapshot["reason"] = "run_changed"
         if self.state[self.seat] is not None:
             player = self.state[self.seat].copy()
             player.pop("starting_build", None)
@@ -383,17 +512,19 @@ class CompanionBridge:
             snapshot["messages"] = self.messages
         snapshot = compact_snapshot(snapshot, detailed_lobby=detailed_lobby)
         # Only a returned decision view establishes which run the caller has read.
-        self.observed_run = self.state.get("run_id")
+        if self.state.get("snapshot_status") != "unavailable":
+            self.observed_run = self.state.get("run_id")
         if self.state.get("decision_id"):
             self.last_decision = (self.state["decision_id"], self.state.get("phase"))
         return snapshot
 
-    def get_build(self):
+    def get_build(self, *, details=False):
         self.refresh()
         player = self.state[self.seat] or {}
-        return dict(run_id=self.state.get("run_id"), seat=self.seat,
-                    current_build=player.get("current_build"), starting_build=player.get("starting_build"),
-                    enabled_packs=self.state.get("enabled_packs"))
+        build = dict(run_id=self.state.get("run_id"), seat=self.seat,
+                     current_build=player.get("current_build"), starting_build=player.get("starting_build"),
+                     enabled_packs=self.state.get("enabled_packs"))
+        return build if details else compact_build(build, self.index)
 
     async def inspect_game(self, kind):
         # Read the original panels only on demand, without spending a decision.
@@ -435,7 +566,15 @@ class CompanionBridge:
                 return self._snapshot(timed_out=True)
             await asyncio.sleep(min(0.04, remaining))
 
-    def get_history(self, round, battle_number=None):
+    def get_history(self, round=None, battle_number=None, *, details=False, source=None, seq=None):
+        history = self._history(round, battle_number)
+        if source is not None or seq is not None:
+            history["events"] = [e for e in history["events"] if (source is None or e["source"] == source)
+                                 and (seq is None or e["seq"] == seq)]
+            return history
+        return history if details or "status" in history else compact_history(history, self.index)
+
+    def _history(self, round, battle_number):
         self.refresh()
         run = self.state.get("run_id")
         current = self.state.get("battle_number", 0)
@@ -485,7 +624,7 @@ class CompanionBridge:
                 self.clear_heartbeat()
             await asyncio.sleep(0.1)
 
-    async def request(self, kind, decision_id=None, wait_ms=None, **params):
+    async def request(self, kind, **params):
         if kind in SOCIAL_REQUESTS:
             self.refresh()
             receipt = await self._request(kind, None, **params)
@@ -502,58 +641,56 @@ class CompanionBridge:
             return self._snapshot(detailed_lobby=kind == "claim_seat", status="rejected", reason="command_pending")
         async with self.busy:
             self.refresh()
-            start = self.state
-            before = self._local_event_seq() if kind == "play_card" else 0
-            receipt = await self._request(kind, decision_id, **params)
-        if receipt["status"] == "submitted" and decision_id:
-            receipt.update(await self._followup(start, kind, wait_ms))
-        else:
+            receipt = await self._request(kind, None, **params)
             self.refresh()
-        if receipt["status"] == "stale" and self.last_decision and self.last_decision[0] == decision_id:
-            if self.state.get("phase") != self.last_decision[1] and self.state.get("phase"):
-                receipt["previous_phase"] = self.last_decision[1]
-        if kind == "play_card" and receipt["status"] in ("submitted", "unconfirmed"):
-            self._observe_card(start, before, params["instance_id"], receipt)
-            if self._card_sequence_stop(start) == "selection_required":
-                receipt["reason"] = "selection_required"
-        detailed = kind == "claim_seat" or (kind == "choose_career" and receipt["status"] == "submitted")
-        return self._snapshot(detailed_lobby=detailed, **receipt)
+            return self._snapshot(detailed_lobby=kind == "claim_seat", **receipt)
 
     async def _followup(self, start, kind, wait_ms):
-        # The command is already final. Only observe here, outside the writer
-        # lock, so a client can still release the seat while waiting.
-        automatic = wait_ms is None
-        if automatic:
-            # The three reward faces finish fading in after more than two seconds.
-            wait_ms = NEXT_CARD_SECONDS * 1000 if kind in FOLLOWUP_ACTIONS else 0
-            if kind == "choose_reward":
+        # Observe outside the writer lock. A released seat or a new choice
+        # interrupts waiting, but a drawing hand is not a new choice yet.
+        if wait_ms is None:
+            if kind in ("end_turn", "map_ready"):
+                wait_ms = 10000
+            elif kind == "choose_reward":
                 wait_ms = 3000
+            else:
+                wait_ms = NEXT_CARD_SECONDS * 1000 if kind in FOLLOWUP_ACTIONS else 0
         if not wait_ms:
-            self.refresh()
             return {}
         begin = time.perf_counter()
         deadline = begin + wait_ms / 1000
         while True:
-            self.refresh()
-            if self.state.get("snapshot_status") == "unavailable":
-                remaining = deadline - time.perf_counter()
-                if remaining <= 0:
+            state = self.state
+            settling = False
+            if state.get("snapshot_status") != "unavailable":
+                if (not state["connected"] or not state["seat_claimed"] or state.get("run_id") != start["run_id"]
+                        or state.get("restart_requested")):
                     break
-                await asyncio.sleep(min(0.02, remaining))
-                continue
-            if self._wake_for_decision(start.get("run_id")):
-                break
-            # Some cards end this seat's turn while the teammate keeps playing.
-            if automatic and start.get("in_battle") and (self.state.get("stage") != "player"
-                              or self.state.get("battle_id") != start.get("battle_id")
-                              or self.state.get("round") != start.get("round")
-                              or (self.state[self.seat] or {}).get("ended")):
-                break
+                if state.get("selection") and state["decision_ready"]:
+                    break
+                if start.get("in_battle"):
+                    if not state.get("in_battle") or state.get("battle_id") != start.get("battle_id"):
+                        break
+                    player = state[self.seat] or {}
+                    if self._card_player_stop() in ("health_critical", "resurrecting"):
+                        break
+                    if kind != "end_turn" and (player.get("ended") or state.get("stage") != "player"
+                                               or state.get("round") != start.get("round")):
+                        break
+                if state["decision_ready"]:
+                    settling = (kind in PLAYS and state.get("animating") is True
+                                and not any(a["kind"] == "play_card" for a in state["actions"]))
+                    if not settling and (kind != "end_turn" or state.get("round") != start.get("round")):
+                        break
             remaining = deadline - time.perf_counter()
             if remaining <= 0:
                 break
             await asyncio.sleep(min(0.02, remaining))
-        return dict(followup_ms=round((time.perf_counter() - begin) * 1000, 2))
+            self.refresh()
+        result = dict(followup_ms=round((time.perf_counter() - begin) * 1000, 2))
+        if settling:
+            result.update(settling=True, next="wait")
+        return result
 
     def _card_player_stop(self):
         if self.state.get("selection"):
@@ -589,12 +726,12 @@ class CompanionBridge:
         if start.get("battle_id") and all(self.state.get(key) == start.get(key) for key in ("run_id", "battle_id")):
             events = [e for (seat, seq), e in self.history.items() if seat == self.seat and seq > before]
         submissions = [e for e in events if e.get("event") == "submitted"]
-        matches = [e for e in submissions if e.get("kind") == "play_card" and e.get("instance_id") == instance_id
+        matches = [e for e in submissions if e.get("kind") == receipt["kind"] and e.get("instance_id") == instance_id
                    and e.get("round") == start.get("round") and e.get("request_id") == receipt["request_id"]]
         submission = matches[0] if len(matches) == 1 else None
         if submission:
             receipt["submission_seq"] = submission["seq"]
-            observation = next((e for e in events if e.get("event") == "observed" and e.get("kind") == "play_card"
+            observation = next((e for e in events if e.get("event") == "observed" and e.get("kind") == receipt["kind"]
                                 and e.get("instance_id") == instance_id and e.get("submission_seq") == submission["seq"]
                                 and e["seq"] > submission["seq"]), None)
             if observation:
@@ -620,82 +757,163 @@ class CompanionBridge:
             if unexpected:
                 return "unexpected_submission"
             decision = self.state["decision_id"]
-            if decision:
+            if decision and (self.state[self.seat] or {}).get("hand_ready") is True and receipt["effect_status"] == "observed":
                 actions = self.state["actions"]
                 if check_action(actions, next_play):
                     return "action_not_offered"
                 current = find_action(actions, next_play)
-                if any(original.get(k) != current.get(k) for k in ("definition_id", "face", "cost", "required_power")):
+                if any(original.get(k) != current.get(k) for k in (original.keys() | current.keys()) - {"targets"}):
                     return "card_changed"
                 # DrawEffect enables each new card separately, replacing the
                 # decision each time. Other battle animations need not finish.
-                if self.state[self.seat].get("hand_ready") is True and receipt["effect_status"] == "observed":
-                    return None
+                return None
             if time.monotonic() >= deadline:
                 return "next_card_timeout"
             await asyncio.sleep(0.012)
             self.refresh()
 
-    async def submit_cards(self, decision_id, cards, wait_ms=None):
+    def _verify(self, start, before, receipt):
+        if receipt["status"] == "unconfirmed":
+            ack, _ = read_json(self.response)
+            if ack.get("request_id") == receipt["request_id"] and ack.get("status") in ("stale", "rejected", "submitted"):
+                receipt.update(status=ack["status"], reason=ack.get("reason"), receipt_source="late_ack")
+        if receipt["kind"] in PLAYS and receipt["status"] in ("submitted", "unconfirmed"):
+            self._observe_card(start, before, receipt["instance_id"], receipt)
+
+    async def _wait_adventure(self, start, action, offer, previous):
+        deadline = time.monotonic() + NEXT_CARD_SECONDS
+        kind = action["kind"]
+        phase = {"map_ready": "map", "acknowledge_item": "item", "choose_reward": "rewards"}.get(kind, "deck")
+        while True:
+            state = self.state
+            if state.get("snapshot_status") == "unavailable":
+                return "snapshot_unavailable"
+            if (not state["seat_claimed"] or not state["connected"] or state.get("in_battle")
+                    or any(state.get(k) != start.get(k) for k in ("run_id", "battle_id", "floor", "adventure_id"))):
+                return "adventure_interrupted"
+            if state["decision_ready"]:
+                actions = state["actions"]
+                if state["phase"] != phase or check_action(actions, action):
+                    return "action_not_offered"
+                current = find_action(actions, action)
+                if any(current.get(k) != v for k, v in offer.items()):
+                    return "offer_changed"
+                if kind == "acknowledge_item":
+                    blessing = previous["received"]["definition_id"]
+                    name = self.index.get(blessing, {}).get("name")
+                    if len(actions) != 1 or not name or current.get("text", "").partition("\n")[0].strip() != name:
+                        return "unexpected_item"
+                if kind == "move_card":
+                    player = state[self.seat]
+                    zone = current["destination"]
+                    if player[zone + "_count"] >= player[zone + "_max"]:
+                        return "capacity_changed"
+                return None
+            if time.monotonic() >= deadline:
+                return "next_action_timeout"
+            await asyncio.sleep(0.02)
+            self.refresh()
+
+    async def act(self, decision_id, steps, wait_ms=None):
         receipts = []
-        submitted = 0
 
-        def counts():
-            return dict(receipts=receipts, submitted_count=submitted,
-                        observed_count=sum(r.get("effect_status") == "observed" for r in receipts))
+        def failed(status, reason, **extra):
+            return self._snapshot(status=status, reason=reason, receipts=receipts,
+                                  submitted_count=0, observed_count=0, **extra)
 
-        def result(status, reason=None):
-            self.refresh()
-            return self._snapshot(status=status, reason=reason, **counts())
-
-        if self.busy.locked():
-            return result("rejected", "command_pending")
-        async with self.busy:
-            self.refresh()
+        self.refresh()
+        if self.plan_lock.locked() or self.busy.locked():
+            return failed("rejected", "command_pending")
+        async with self.plan_lock:
             start = self.state
             if start.get("snapshot_status") == "unavailable":
-                return result("rejected", "snapshot_unavailable")
+                return failed("rejected", "snapshot_unavailable")
+            if not start["seat_claimed"]:
+                return failed("rejected", "seat_not_claimed")
             if not decision_id or start["decision_id"] != decision_id:
-                return result("stale", "decision_closed")
-            reason = self._card_sequence_stop(start)
-            if reason:
-                return result("rejected", "battle_unavailable" if reason == "battle_interrupted" else reason)
+                extra = {}
+                if (self.last_decision and self.last_decision[0] == decision_id and start.get("phase")
+                        and start["phase"] != self.last_decision[1]):
+                    extra["previous_phase"] = self.last_decision[1]
+                return failed("stale", "decision_closed", **extra)
+            if self.pending:
+                return failed("rejected", "verification_required")
+            if not start["decision_ready"]:
+                return failed("rejected", "decision_not_ready")
+            plan, offers, failure = resolve_plan(start, steps)
+            if failure:
+                return failed(failure, "action_not_offered")
 
-            # Reject a malformed later step before spending even the first card.
-            plan = [dict(kind="play_card", **card) for card in cards]
-            for play in plan:
-                failure = check_action(start["actions"], play)
-                if failure:
-                    return result(failure, "action_not_offered")
+            def identify(i):
+                action = plan[i]
+                info = dict(action, ref=steps[i]["ref"], step=i + 1)
+                if action["kind"] in PLAYS:
+                    key = "hand" if action["kind"] == "play_card" else "skills"
+                    names = [row.get("name") for row in (start[self.seat].get(key) or [])
+                             if row.get("instance_id") == action["instance_id"]]
+                    if len(names) == 1 and names[0]:
+                        info["name"] = names[0]
+                return info
 
-            for play in plan:
+            if start.get("in_battle") and len(plan) > 1:
+                reason = self._card_sequence_stop(start)
+                if reason:
+                    return failed("rejected", reason)
+            reason = None
+            for i, (action, offer) in enumerate(zip(plan, offers)):
                 prior = self.state
-                before = self._local_event_seq()
-                response = await self._request(decision_id=prior["decision_id"], **play)
-                if "request_id" in response:
-                    if response["status"] in ("submitted", "unconfirmed"):
-                        self.refresh()
-                        self._observe_card(prior, before, play["instance_id"], response)
-                    receipts.append(play | response)
-                if response["status"] != "submitted":
-                    if response["status"] == "unconfirmed" and self._card_sequence_stop(prior) == "selection_required":
-                        return result("partial" if submitted else "unconfirmed", "selection_required")
-                    return result("partial" if submitted else response["status"], response.get("reason") or response["status"])
-                submitted += 1
-                if submitted < len(plan):
-                    next_play = plan[submitted]
-                    original = find_action(start["actions"], next_play)
-                    reason = await self._wait_next_card(prior, before, receipts[-1], next_play, original)
-                    if reason == "selection_required":
-                        break
-                    if reason:
-                        return result("partial", reason)
-        followup = await self._followup(start, "play_card", wait_ms)
-        self._observe_card(prior, before, play["instance_id"], receipts[-1])
-        if not reason and self._card_sequence_stop(prior) == "selection_required":
-            reason = "selection_required"
-        return self._snapshot(status="partial" if submitted < len(plan) else "submitted", reason=reason,
-                              **followup, **counts())
+                kind = action["kind"]
+                before = self._local_event_seq() if kind in PLAYS else 0
+                if self.busy.locked():
+                    reason = "command_pending"
+                    break
+                async with self.busy:
+                    response = await self._request(decision_id=prior["decision_id"], **action)
+                self.refresh()
+                if "request_id" not in response:
+                    if not receipts:
+                        return failed(response["status"], response["reason"])
+                    reason = response["reason"]
+                    break
+                receipt = identify(i) | response
+                receipts.append(receipt)
+                self._verify(prior, before, receipt)
+                if receipt["status"] != "submitted":
+                    reason = receipt.get("reason") or receipt["status"]
+                    if receipt["status"] == "unconfirmed":
+                        self.pending = prior, before, receipt
+                    break
+                if kind in ("move_card", "choose_reward"):
+                    receipt.update(adventure_evidence(prior, self.state, action, offer))
+                if i + 1 == len(plan):
+                    break
+                if kind in PLAYS:
+                    reason = await self._wait_next_card(prior, before, receipt, plan[i + 1], offers[i + 1])
+                elif receipt.get("effect_status") == "unknown":
+                    reason = "effect_unknown"
+                else:
+                    reason = await self._wait_adventure(start, plan[i + 1], offers[i + 1], receipt)
+                if reason:
+                    break
+
+        # Do not repeat a rejected step. Only wait for the next usable frame.
+        followup = {}
+        if not reason or reason == "selection_required" or receipts[-1]["status"] in ("stale", "rejected"):
+            followup = await self._followup(prior, kind, wait_ms)
+        if len(receipts) == i + 1 and kind in PLAYS and receipt["status"] == "submitted":
+            self._observe_card(prior, before, receipt["instance_id"], receipt)
+            if not reason and self.state.get("selection"):
+                reason = "selection_required"
+        if len(receipts) == i + 1 and receipt["status"] == "submitted" and kind in ("move_card", "choose_reward"):
+            receipt.update(adventure_evidence(prior, self.state, action, offer))
+        submitted = sum(r["status"] == "submitted" for r in receipts)
+        status = "submitted" if submitted == len(plan) else "partial" if submitted else receipts[-1]["status"]
+        if status != "submitted":
+            followup.update(stopped_at=submitted + 1,
+                            not_attempted=[identify(i) for i in range(len(receipts), len(plan))])
+        return self._snapshot(detailed_lobby=kind == "choose_career" and status == "submitted",
+                              status=status, reason=reason, receipts=receipts, submitted_count=submitted,
+                              observed_count=sum(r.get("effect_status") == "observed" for r in receipts), **followup)
 
     async def _request(self, kind, decision_id, **params):
         state = self.state
@@ -713,6 +931,12 @@ class CompanionBridge:
         elif not state["seat_claimed"]:
             return dict(status="rejected", reason="seat_not_claimed")
         elif kind == "send_emote":
+            if "name" in params:
+                name = params.pop("name")
+                matches = [key for key, label in state["emotes"].items() if label == name]
+                if len(matches) != 1:
+                    return dict(status="stale", reason="emote_unavailable")
+                params["instance_id"] = matches[0]
             if params["instance_id"] not in state["emotes"]:
                 return dict(status="stale", reason="emote_unavailable")
         elif kind == "send_message":
@@ -727,7 +951,7 @@ class CompanionBridge:
             failure = check_action(state["actions"], dict(kind=kind, **params))
             if failure:
                 return dict(status=failure, reason="action_not_offered")
-            if kind == "play_card" and (reason := self._card_player_stop()):
+            if kind in PLAYS and (reason := self._card_player_stop()):
                 return dict(status="rejected", reason=reason)
 
         request_id = uuid4().hex

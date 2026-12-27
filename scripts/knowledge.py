@@ -165,14 +165,18 @@ def build_index():
     return index
 
 
-def lookup_game(index, query, offset=0):
+def _summary(entry):
+    return {k: v for k, v in entry.items() if k not in ("cards", "relics", "related_terms", "action_pool")}
+
+
+def lookup_game(index, query, offset=0, *, details=True):
     term = query.replace("*", "").strip().casefold()
     if not term or offset < 0:
         raise ValueError("请提供名称、ID 或关键词，offset 必须非负")
     matches = []
     for entry in index.values():
         if term == entry["id"].casefold():
-            results = [entry] + [index[k] for k in entry.get("related_rules", [])]
+            results = [entry if details else _summary(entry)] + [index[k] for k in entry.get("related_rules", [])]
             return {"total": len(results), "results": results[offset:offset + 8]}
         names = [entry[k].casefold() for k in ("id", "name", "BackName", "Title") if k in entry]
         if term in names:
@@ -185,15 +189,23 @@ def lookup_game(index, query, offset=0):
             continue
         matches.append((rank, entry))
     matches.sort(key=lambda item: item[0])
-    return {"total": len(matches), "results": [e for _, e in matches[offset:offset + 8]]}
+    results = []
+    for rank, entry in matches[offset:offset + 8]:
+        if details:
+            results.append(entry)
+        elif rank == 0:
+            results.append(_summary(entry))
+        else:
+            results.append({k: entry[k] for k in ("id", "name", "kind", "BackName", "Expend") if k in entry})
+    return {"total": len(matches), "results": results}
 
 
-def get_definitions(index, ids):
+def get_definitions(index, ids, *, details=True):
     definitions = {}
     missing = []
     for key in dict.fromkeys(item.replace("*", "") for item in ids):
         if key in index:
-            definitions[key] = index[key]
+            definitions[key] = index[key] if details else _summary(index[key])
         else:
             missing.append(key)
     return {"definitions": definitions, "missing": missing}
@@ -211,6 +223,27 @@ def snapshot_ids(value):
                 yield from child
             else:
                 yield from snapshot_ids(child)
+
+
+def cli_state_ids(state):
+    """A public decision also has short 'id' fields. Unit IDs are targets, never definitions."""
+    yield from snapshot_ids(state)
+    for field in ("actions", "inactive"):
+        groups = state.get(field)
+        if isinstance(groups, dict):
+            for rows in groups.values():
+                for item in rows:
+                    if isinstance(item, dict) and item.get("id"):
+                        yield item["id"]
+    for side in ("enemies", "allies"):
+        for unit in state.get(side, []):
+            for intent in unit.get("visible_intents", []):
+                if intent.get("id"):
+                    yield intent["id"]
+    statuses = state.get("statuses")
+    if isinstance(statuses, dict):
+        for rule in statuses.values():
+            yield rule["id"]
 
 
 def main():
@@ -232,7 +265,7 @@ def main():
         result = {"total": len(index), "counts": Counter(e["kind"] for e in index.values())}
     elif args.state:
         state = json.loads(args.state.read_text(encoding="utf-8-sig"))
-        result = {"state": state, **get_definitions(index, snapshot_ids(state))}
+        result = {"state": state, **get_definitions(index, cli_state_ids(state))}
     elif args.ids:
         result = get_definitions(index, args.ids)
     else:

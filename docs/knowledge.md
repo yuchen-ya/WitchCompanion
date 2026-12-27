@@ -18,15 +18,15 @@ python scripts/knowledge.py --state docs/example-state.json
 ```
 
 - 搜索按 ID、名称、称号、背面名及效果文字检索，精确名称优先，保留同名候选。例如“统合之约”同时命中卡牌 `luckycard_2` 和卡包 `cardpack_13`，需要按 `kind` 和 ID 选用。每页 8 条，`--offset 8` 取下一页。精确 ID 返回自身及已关联的规则。查询“检定”可以同时看到原版词条与实际比较方式的差异。
-- 实时快照里的状态、遗物和职业技能保留已关联的 `related_rules`，状态还保留类型和稀有度。其他条目的判定可用精确 ID 查询。例如查 `careercard_2`、`buff_DoomPower`、`Partner_10003` 或 `blessing_40` 可回查奈奈的吞噬计分、生命上限变化及负面追加检定。查询 `Crowdfundingcard_16` 可回查超越次元的使用门槛与实际扣费差异。
+- 实时快照的 `statuses` 表保留状态类型、稀有度和已关联的 `rules`。遗物和职业技能的关联规则见 `definitions` 中的 `related_rules`。其他条目的判定可用精确 ID 查询。例如查 `careercard_2`、`buff_DoomPower`、`Partner_10003` 或 `blessing_40` 可回查奈奈的吞噬计分、生命上限变化及负面追加检定。查询 `Crowdfundingcard_16` 可回查超越次元的使用门槛与实际扣费差异。
 - `--ids` 按原版大小写批量查定义。`career_*14` 与 `career_14` 指向同一条目。`definitions` 每个定义一份，`missing` 明列未收录的 ID。不能用名称相似的另一张牌替代。
-- `--state` 读取[示例对局](example-state.json)这样的 JSON，保留原始 `state`，批查 `definition_id`、已知的 `effect_id` 及 `status_changes` 的状态 ID。即使状态已经消失，也能按变化记录查回定义。示例中的数值、时序和可用操作是虚构的。
+- `--state` 读取[示例对局](example-state.json)这样的 JSON，保留原始 `state`，批查 `definition_id`、已知的 `effect_id`、`status_changes` 的状态 ID，以及动作、不可用行、公开意图、状态表中的 `id`。即使状态已经消失，也能按变化记录查回定义。示例中的数值、时序和可用操作是虚构的。
 
 ### 给智能体查询
 
-联机时先看 `submit_action`、`submit_cards` 或 `wait_for_change` 返回的当前快照。大厅不附 `definitions`，用无参数的 `get_state()` 重新展开当前可见的职业、伙伴和天赋。其他阶段的普通定义只列名称。已有实时名称和效果且无其他引用的本席职业技能只保留关联规则，没有规则时省去该条目。未收录的 ID 见 `missing`。详见[快照字段](mcp-context-plan.md)。
+联机时先看 `act` 或 `wait_for_change` 返回的当前快照。大厅不附 `definitions`，用无参数的 `get_state()` 重新展开当前可见的职业、伙伴和天赋。其他阶段的普通定义只列名称。已有实时名称和效果且无其他引用的本席职业技能只保留关联规则，没有规则时省去该条目。未收录的 ID 见 `missing`。详见[快照字段](mcp-context-plan.md)。
 
-战斗快照只提供本席手牌，近期事件最多 6 条。[示例对局](example-state.json)省去了部分说明文字。两张法杖敲头共用一份定义，按候选的 `instance_id` 到 `companion.hand` 核对各自的 `required_power`、`cost` 和 `effect`。需要本席完整构筑或启用卡包时调用 `get_build`，需要完整说明或判定规则时用 `get_definitions` 批量查询已知 ID。
+战斗快照只提供本席手牌，近期事件最多 6 条。[示例对局](example-state.json)省去了部分说明文字。两张法杖敲头在 `actions.play_card` 各有一个 `ref` 和实时费用、效果、目标。需要本席完整构筑时调用 `get_build(details=true)`。宽搜默认列命中摘要，按精确 ID 可查判定。批量查询加 `details=true` 展开卡包内容、敌人行动池及关联词条。
 
 [scripts/knowledge_mcp.py](../scripts/knowledge_mcp.py) 是只读 stdio 服务，可由 MCP 客户端直接启动。在项目根目录下的启动命令如下，其他工作目录使用脚本绝对路径。
 
@@ -37,7 +37,7 @@ uv run --python 3.12 --script scripts/knowledge_mcp.py
 | 工具 | 参数示例 | 用法 |
 | --- | --- | --- |
 | `lookup_game` | `{"query":"检定","offset":0}` | 查名称、ID、关键词或判定。返回 `total` 与 `results`。 |
-| `get_definitions` | `{"ids":["card_7","timekeeper_12","Crowdfundingcard_74"]}` | 一次查多项。在 `related_terms` 读关键词和状态说明，按 `related_rules` 继续查判定。 |
+| `get_definitions` | `{"ids":["card_7","timekeeper_12","Crowdfundingcard_74"],"details":true}` | 一次查多项。在 `related_terms` 读关键词和状态说明，按 `related_rules` 继续查判定。 |
 
 服务启用时在内存构建索引，无需外部向量库或模型密钥。只读本项目内的资料，工具不接收文件路径，也没有游戏操作权限。原版资料或规则更新后重启服务。实时服务 `companion_mcp.py` 已提供同名查询工具，使用它时无需重复启动知识库服务。
 
@@ -66,11 +66,11 @@ uv run --python 3.12 --script scripts/knowledge_mcp.py
 
 ### 一局中怎么用
 
-1. **接入时了解本席构筑。** 用 `get_build` 读取本席开局选择、当前配置和启用卡包。按需要批量查询职业、技能和已有装备的定义。`career_14` 可以查出往昔重现和界限阻绝。`cardpack_13` 的 `cards` 给出统合之约关联的 17 张卡，实际拥有的牌以本席构筑为准。
-2. **战斗时按实例判断。** `definition_id` 表示哪类牌，`instance_id` 区分手上两张同名牌。示例中两张法杖敲头共用 `card_1`，基础伤害参数是 5。`a2/-102` 的实际牌面为 0 费、7 点伤害。出牌要提交完整的 `a2/-102`，不能用物理牌号 `a2` 或定义 `card_1` 代替。最终伤害还要看目标、状态和结算。
+1. **接入时了解本席构筑。** 用 `get_build(details=true)` 读取本席开局选择、当前配置和启用卡包。按需要批量查询职业、技能和已有装备的定义。`career_14` 可以查出往昔重现和界限阻绝。用 `details=true` 展开时，`cardpack_13` 的 `cards` 给出统合之约关联的 17 张卡，实际拥有的牌以本席构筑为准。
+2. **战斗时按实例判断。** 示例中两张法杖敲头共用 `id=card_1`，基础伤害参数是 5。`c2` 的实际牌面为 0 费、7 点伤害。出牌提交 `ref=c2`，并从该行的 `targets` 中指定目标。最终伤害还要看目标、状态和结算。
 3. **看具体怪物。** `enemy_10001` 的 `Hp` 是 40，示例里 `m1` 的 `hp` 只有 6，身上有 2 层 `buff_toxin`。`action_pool` 说明可能的行动，只有 `visible_intents` 能说明目前显示的意图。缺失的意图保持未知，不能从行动池猜一个填入。
 4. **遇到判定再查细节。** 查“检定”时，关键词文本写严格大于，通用 `DiceCheck` 在相等时也通过，直接掷骰的具体卡牌可能另有规则。查“唤神”还要看上一次出牌，查“万法”要看当前回合的素材序列。规则笔记列出原版方法与已知差异，特殊组合仍须实测。
-5. **战后继续更新。** 买入、替换或选奖励后，用 `get_build` 核对本席 `current_build` 中的实例和区域。开局配置见同一返回中的 `starting_build`。换局或重连时核对当前房间和本席构筑。
+5. **战后继续更新。** 买入、替换或选奖励后，先核对回执，需要原始实例时用 `get_build(details=true)` 查看本席 `current_build` 中的实例和区域。开局配置见同一返回中的 `starting_build`。换局或重连时核对当前房间和本席构筑。
 
 ## 读懂数据边界
 

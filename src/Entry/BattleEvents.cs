@@ -30,6 +30,7 @@ internal sealed partial class Battle
     private bool waitingForHand;
     private CardItem? played;
     private (CardItem Card, string RequestId)? requestedPlay;
+    private (SkillItem Skill, string RequestId)? requestedSkill;
     private ((DataConfig relic, int count)[] protocols, int power, int hp)? attempt;
     private DeckUI? deckSelection;
     private int deckOpenedFrame;
@@ -64,8 +65,10 @@ internal sealed partial class Battle
         previousEnemies.Clear();
         ended = ending = canAct = false;
         refreshRequested = waitingForHand = false;
+        animatingScreen = null;
         played = null;
         requestedPlay = null;
+        requestedSkill = null;
         attempt = null;
         deckSelection = null;
         deckPicks = null;
@@ -181,6 +184,11 @@ internal sealed partial class Battle
             var skill = (SkillItem)context.Target;
             var entry = Log("submitted", skill.dataConfig);
             entry["kind"] = "use_skill";
+            if (requestedSkill is { } request && ReferenceEquals(request.Skill, skill))
+            {
+                entry["request_id"] = request.RequestId;
+                requestedSkill = null;
+            }
             if (skill.scriptExecutor.Target is StatusManager target && target != null)
                 entry["targets"] = new JArray(target.InstanceId);
             pending[skill.dataConfig] = new Submission { Seq = events.Count };

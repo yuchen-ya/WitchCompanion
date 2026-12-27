@@ -1,102 +1,119 @@
-# MCP 快照字段与离线测量
+# 0.7.0 的 MCP 决策与回放
 
-[接入与行动流程](design.md) · [战斗示例](example-state.json) · [知识库查询](knowledge.md) · [更新日志](../CHANGELOG.md)
+[交互与权限](design.md) · [完整模拟快照](example-state.json) · [离线回放](#replay) · [实测记录](playtest.md)
 
-从 0.6.0 起，stdio、本机 HTTP 和隔离调试席共用一套精简的返回格式。升级时请同步更新客户端对社交回执、手牌、状态和牌组候选的解析。席位权限、实例号和动作提交参数不变。[服务](../scripts/companion_mcp.py)返回的 `content[0].text` 是无缩进 JSON，解析结果与 `structuredContent` 相同，客户端只需读取一份。
+## 迁移客户端
 
-## 先看哪份结果
+刷新工具列表。`act(decision_id, steps)` 取代 `submit_action` 和 `submit_cards`。stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是无缩进 JSON，解析后与 `structuredContent` 相同，读取一份即可。
 
-| 需要的信息 | 调用与返回 |
+从 `get_state()` 开始。每次行动和等待的返回都能独立说明当前决策。`status` 说明上一次结果，`next` 指示现在能做什么，二者分开判断。
+
+| `next` | 下一次调用 |
 | --- | --- |
-| 初次接入或重连 | 无参数调用 `get_state()`。确认已连接、席位可用后再 `claim_seat()`。只有 `seat_claimed=true` 才能操作。 |
-| 下一步行动 | 直接读 `submit_action`、`submit_cards` 或 `wait_for_change` 返回的快照。`decision_ready=true` 时用这次的 `decision_id` 和 `actions`。即使 `timed_out=true` 也要检查返回状态。 |
-| 文字或表情的送达情况 | 两个社交工具只回[队列结果](#social)。送达记录见后续快照的 `messages` 和 `recent_emotes`。 |
-| 完整构筑、牌堆或公开队友资料 | 分别用 `get_build()`、`get_piles()` 和 `get_teammates()`。后两项须领席，仍受原版界面可见性限制。 |
-| 可见事件原文、资料或判定规则 | 用 `get_history()` 查历史，用 `get_definitions(ids)` 批查已知 ID，用 `lookup_game(query)` 按名称或关键词检索。 |
+| `claim` | 确认当前局与席位，调用 `claim_seat()`。 |
+| `act` | 用本次 `decision_id` 和 `actions` 调 `act`。上次 `partial` 时先看哪些步骤未执行。 |
+| `wait` | 把 `revision` 作为 `wait_for_change` 的 `after_revision`，可加 `until_decision=true`。短时缺快照或 `settling=true` 时禁止重发。 |
+| `verify` | 用 `get_state()` 看 `verification` 中的请求、实例和证据。核实前禁止再次提交，无法判断时请真人核查。 |
+| `stop` | 停止操作，报告断开、接管、换局或其他原因。 |
 
-[桥接层](../scripts/companion_bridge.py)先按本席权限筛选，再[整理当前快照](../scripts/companion_compact.py)。每次行动都以当次候选为准。`hints` 按面板和动作提示超频风险、奖励满位、分解和出售等注意事项，不能据此补造候选。快照暂缺时会标记 `snapshot_status=unavailable`，此时只读等待，勿重领、重发。
-
-## 大厅目录
-
-`get_state()`、`claim_seat()` 和换角已提交的回执展开当前可见的职业技能、伙伴祝福和天赋说明。配置和等待回执保留实际配置与全部合法候选，省去其他职业的称号和技能、伙伴候选的祝福效果以及本源天赋的效果文字。需要重新比较时调用 `get_state()`。
-
-- 用 `attribute` 在本席 `preparation.origins` 查本源名称、效果、赠牌和上限。与该处相同的值不在候选中重复。检查 `slot`、`selected` 和可能的 `also_changes`，切换本源可能同时改变另一栏。
-- 卡包看 `preparation.packs`、`pack_min` 及开关候选的 `enable`。只提交当前 `kind` 与 `instance_id`，每步核对新配置。领席前或续档没有相应候选时，不能从静态资料推断可选项。
-- 大厅不附 `definitions`。`missing` 仍列未收录的 ID。按需批查卡包的 `cards` 和 `relics`。
-
-<a id="social"></a>
-
-## 文字和表情
-
-`emotes` 是当前可发表情的实例号到名称的映射，未领席或无可用项时为 `{}`。同名不同实例可分别发送。实例号重复时排除该号的所有项，缺少有效实例号或名称的项也会排除。按[示例](example-state.json)中的映射，调用 `send_emote` 的参数可写成 `{"emote":{"instance_id":"-7"}}`。冷却或切换角色后使用最新映射。
-
-`send_message` 和 `send_emote` 分别异步排队。以下是表情成功入队的回执示例。
+`actions` 按操作分组。`actions.other` 是可直接用作 `ref` 的按钮名列表。带参数或详情的操作放在相应分组，每行都有 `ref`。单步也是列表。以[示例](example-state.json)中第二张法杖敲头为例，参数如下。
 
 ```json
-{"status":"queued","request_id":"req7","run_id":"demo","seat":"companion","connected":true,"seat_claimed":true,"decision_id":"demo-b1-c7"}
+{"decision_id":"demo-b1-c7","steps":[{"ref":"c2","target":"m1"}]}
 ```
 
-`queued` 只表示入队，可以继续行动。拒绝或过期时检查 `reason`，结果不明勿重发。社交回执不带快照和 `revision`，等待时用上次快照的版本号，避免漏掉并发消息。只有同局、连接正常、仍持席、快照有效且非空 `decision_id` 未变时才可沿用上次已就绪的候选。动作在途时窗口编号可为 `null`。换局后须重新读状态。
+- 有 `targets` 必选其中一个填 `target`，没有就省略。列表包含合法友方时仍由模型自行选择。
+- 有 `price` 必填同值整数，0 也要传。`cost`、`expected_gain`、`base_hp_cost` 均不能作报价。
+- `choose_cards` 与 `reorder_relics` 要传 `instance_ids`。选择时按 `min`、`max` 追加不同实例，不重复 `selected_ids`。重排时传所有已装备遗物的新顺序。
+- `ref` 只在本窗口有效。编号按本席过滤后的同类候选原顺序生成。服务先校验整串，再固定每步实例及目标。同名、手牌重排和后续抽牌都不会改变原计划指向。目标列表变更可能沿用窗口号，原目标消失时该步不得提交。
 
 <a id="battle"></a>
 
 ## 战斗
 
-### 手牌与动作
+`self` 是本席。按目标值匹配 `self`、`allies` 和 `enemies` 中的 `id`，若同一单位还给出 `instance_id` 则用后者。只有同一实例的全部重叠字段一致时，才将对端概况并入友军并标 `host=true` 或 `companion=true`。存在差异时，对端仍以独立同名字段提供，点击目标以本地单位为准。
 
-[示例对局](example-state.json)中，两项 `play_card` 都指向敌人 `m1`。按 `instance_id` 关联同一快照的本席手牌可知，`a1/-101` 需 1 点魔能，`a2/-102` 为 0 费。提交后者时使用[完整的出牌参数](design.md#从读取到一次行动)。
+- `actions.play_card`、`actions.use_skill` 和 `actions.overclock` 分别使用 `c1`、`s1`、`o1` 等短号。唯一匹配的手牌和技能直接附在动作旁，`slot` 是从 1 开始的原位置。`inactive.hand` 和 `inactive.skills` 无可提交短号。`self.hand_count=0` 表示已知空手，缺失或 `null` 表示未取得，`[]` 表示已知空集合。
+- 操作行的 `id` 是定义编号，`effect` 为现场卡面。`cost` 是预计扣费，`required_power` 是魔能门槛，与扣费相等时省略。`null` 表示未知，0 表示已知零值。核对 `cooldown`、`popularity_cost`、`face`、`seal`、`play_blocked_reason` 等额外限制。超频不打出这张牌，可能致死，须单独明确指定。
+- 单位的 `statuses` 列出名称、层数、可见上限 `cap` 与回合衰减 `decay`，受击和使用衰减分别看 `reduce_per_attacked`、`reduce_per_use`。同帧顶层 `statuses` 按名称给出定义、类型、稀有度、效果公式及关联规则。同名不同定义按 `definition_id` 查表。缺少实时说明时不要把模板当作现场数值。
+- `recent_events` 从最近六条可见记录中去掉已匹配的提交回声和远端 `hit_display`。`damage`、`observed` 与 `visible_change` 分别是伤害证据、执行观察和可见净变化，不能相加。`status_changes` 按定义编号记录 [前, 后]，`null` 表示该侧没有此状态。完整历史保留原始事件和本席可见请求信息。
 
-- 仅在同一实例唯一匹配时，`play_card` 才省去与手牌相同的 `definition_id`、`required_power` 和 `cost`。前者标识牌，后两者分别是门槛与预计扣费。保留差异值和 0。手牌可见不代表能打，部分手牌只能 `overclock`。抽牌中即使已有部分候选，仍要等 `decision_ready`。独立的 `Deck` 选牌窗口可先处理。
-- 仅当本席手牌的 `instance_id` 由物理牌号、斜杠和 Unity 整数实例号组成时才省略相同的 `card_id`。例中的物理牌号为 `a2`。重抽或变形后界面实例可能改变，出牌始终提交完整实例。弹窗、历史、回执和构筑中的标识按原值使用。
-- 即使 `decision_id` 未变，目标也可能改变。按当前 `targets` 对照本席、`allies` 和 `enemies` 的身份及 `relation`，勿默认选首项。连出中断时看 `receipts`、`submitted_count`、`observed_count`、停止原因和弹窗，勿重发整串。
+战斗可组合本窗中的普通出牌和技能，共 1 至 8 步。下一步须等前一步对应的本席执行证据和新候选。出现选牌、目标消失、费用或牌面变化、失去行动权、生命中断或接管就停。结束回合、超频、选牌、重开同意各自单步提交。`Deck` 插入选牌可独立于手牌就绪，按 `selection_cards` 和当前选择范围操作。战斗中不显示已装备遗物和手牌上火漆本身的实例号，保留定义、份数和顺序。原始构筑实例用 `get_build(details=true)` 核对。
 
-### 定义与状态
-
-大厅以外，普通 `definitions[id]` 只列名称。状态、遗物和职业技能保留简要定义。本席职业技能已有实时名称和效果、同定义无其他用途时，只保留关联的 `related_rules`，无关联规则时省去该条目。冷却、费用和额外代价看实时技能。
-
-- 单位状态保留 `definition_id` 与 `stacks`。与定义相同的 `name` 和 `type` 分别从本帧定义的 `name` 和 `Type` 读取。同一定义至少出现两次，且每项上限均已知且相同时，改在 `definitions[id].upper_bound` 记录一次。上限不同、缺值或缺定义时保留逐项原值。
-- 状态省去 `effect` 表示无可用的实时悬停文本。`statuses: null` 表示未知，`statuses: []` 表示已知没有状态，零层状态仍有单独记录。显示用 `effect` 去掉颜色和字号标签，保留数值、图标和比较符。空字符串 `face` 和仅含空字符串的 `tags` 省去。玩家聊天不做此处理。
-- 已知 `adventure_id` 与 `run_id` 完全相同时省去前者。续档如有差异会保留。玩家资料的 `id` 与同一对象非空 `instance_id` 相同时省去 `id`。不能据此跨对象匹配身份。
-
-### 近期事件
-
-`recent_events` 最多列最近 6 条可见事件。其中 `visible_change` 只报告[房主相邻采样](../src/Entry/BattleEvents.cs)的净变化。例如下方敌人生命从 78 降到 64，盾值未变，灼烧从 3 层增至 8 层，无力状态消失。
-
-```json
-{
-  "event":"visible_change","source":"host","seq":42,"round":2,"stage":"player","elapsed_ms":9100,
-  "evidence":"host_snapshot","change_source":"unknown",
-  "changes":[{"instance_id":"m1","hp":64,"hp_delta":-14,"status_changes":{"buff_burn":[3,8],"buff_weak":[1,null]}}]
-}
-```
-
-`status_changes` 的值是前后层数，`null` 指该侧没有该状态，0 指状态存在且层数为零。两侧状态都可核对时只列变化项。整表未知、定义 ID 缺失或同侧重复、层数非整数时保留 `statuses_before` 与 `statuses`。变化不能归因给某张牌或与 `damage`、`observed` 累加。用 `get_history(round, battle_number)` 读取对应场次，再按 `(source, seq)` 定位原文。
+`receipts` 列出尝试过的步骤，保留请求编号、结果和已取得的证据。`submitted_count` 是已提交数，`observed_count` 是已观察数。`stopped_at` 标记中断位置，`not_attempted` 是未发送的步骤。看到 `partial` 不要从头重放。若本次 `next=act`，按新窗口重新决策。已提交的卡牌可能仍在演出，`effect_status=unknown` 不证明没有生效。默认等待和 `wait_ms=0` 的区别见[交互设计](design.md#减少重复读取)。
 
 <a id="deck"></a>
 
-## 牌组与领奖
+## 大厅、牌组与领奖
 
-仅在 `phase=deck`，同一实例和定义的一次移动与一次分解或出售可合成一行。该行没有顶层 `kind`。单项、存在冲突的项、`close_deck` 及其他动作仍直接列出 `kind`。以下是牌组候选片段。
+大厅看 `self.preparation` 和 `actions.choose_career`、`actions.configure_build`，完整目录在领席、切换职业和 `get_state()` 时展开。配置开关检查 `slot`、`enable` 以及本源联动。每次操作后核对实际选择。准备与出发权限保持分离。
 
-```json
-{
-  "actions":[
-    {"instance_id":"a7","definition_id":"card_1","offers":[
-      {"kind":"move_card","destination":"deck"},
-      {"kind":"decompose_card","zone":"reserve","price":10}
-    ]},
-    {"kind":"close_deck"}
-  ]
-}
+下表每行独立。示例短号代表该次面板的实际候选，客户端应抄当前行的 `ref`。跨面板只允许列明的后续步骤。
+
+| 场景 | `steps` 示例 | 到哪里停 |
+| --- | --- | --- |
+| 移牌、关窗、准备 | `[{"ref":"m2"},{"ref":"m5"},{"ref":"close_deck"},{"ref":"map_ready"}]` | 每次核对原卡、分区与容量。只有明确指定且地图准备实际出现时才执行。 |
+| 付费分解 | `[{"ref":"d1","price":20}]` | 单步扣钱销毁，无法撤回。`deck_blockers` 只能说明限制。 |
+| 金币、遗物、打开祝福组 | `[{"ref":"r1"},{"ref":"r4"},{"ref":"r2"}]` | 前缀仅限金币和遗物，末步可打开祝福或卡牌组。新选择交回模型。 |
+| 选祝福、确认展示、打开已知卡组 | `[{"ref":"r2"},{"ref":"acknowledge_item"},{"ref":"reward_card1"}]` | 只确认与实得祝福对应的唯一展示。卡组短号必须来自 `after_blessing_cards`，三选一另行决定。 |
+
+牌组中，同一实例有多个操作时，`same_card_as` 指向同卡的另一行。按本行 `ref` 操作，价格也只看本行。`deck_blockers` 可把相同限制合并，同组 `card_refs` 对应的卡受此限制。完全没有操作的卡仍保留 `instance_id`。
+
+可领取的牌面在 `actions.choose_reward`，未合并的牌仍在 `card_reward.candidates`。备选满时先看翻开的牌，再决定是否腾位，关窗后重读原组、容量和新候选。回执中的 `received`、`destination`、数量和余额用于核实入账。证据不足时再用 `get_build(details=true)` 核对。`skip_reward` 需房主当局明确授权。
+
+商店的可买行在 `actions.buy`。已合并的商品不再重复列在 `shop.items`，其余库存仍保留。预览、购买、确认、出售和铭刻分开提交。
+
+<a id="social"></a>
+
+## 社交与恢复查询
+
+非战斗 `messages` 保留每条消息的 `seq`、原文和顺序。若消息行有 `speaker`，用该键在同帧 `message_speakers` 查 `source`、`character_name` 和 `manual_input`。其他行直接带身份字段。
+
+文字与表情只回队列收据。`queued` 表示入队，等待时沿用上一份快照的 `revision`。战斗中不能发文字。`emotes` 只列可用按钮，空列表时不能发。唯一名称直接使用 `{"emote":"挥手"}`，重名用 `{"emote":{"instance_id":"-7"}}`。切面板时不要并发表情。
+
+| 工具 | 默认内容 | 展开方式 |
+| --- | --- | --- |
+| `get_state` | 本席当前决策 | 已领席时 `raw=true` 附本席原始动作、手牌和技能 |
+| `get_build` | 当前构筑、启用包和说明。普通同类牌及祝福计数，铭刻等特殊实例保留 | `details=true` 展开当前和开局构筑、逐项实例 |
+| `get_history` | 按回合和席位列提交、执行和焚毁数，附战果、中断和未匹配提交 | `details=true` 查原文，`battle_number`、`round` 筛选，`source` 和 `seq` 定位 |
+| `lookup_game`、`get_definitions` | 宽搜命中摘要，精确 ID 查规则或批查定义 | `details=true` 展开包内清单、行动池与 `related_terms` |
+
+<a id="replay"></a>
+
+## 0.7.0 实战日志回放
+
+以 0.6.0 一次 Antigravity 续档会话第 17 至 163 步为输入，按步骤号配对工具参数和 53 个返回。使用 [tests/replay_decisions.py](../tests/replay_decisions.py) 恢复原视图中可复原的字段，沿用原有结果与回执。计量使用 `mcp==2.3.0` 和 `o200k_base`。文本与结构化正文分别计量，两者相等，**不用相加**。SDK 列包含两份内容，不代表模型计费。
+
+| 区间 | 方案 | 返回次数 | 正文总字节 | 最大字节 | 文本 token | 结构化 token | SDK token |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 续档 | 0.6.0 | 5 | 62,710 | 43,828 | 20,439 | 20,439 | 41,793 |
+| 续档 | 0.7.0 | 5 | 13,609 | 4,791 | 4,404 | 4,404 | 9,100 |
+| 原先落盘的战斗帧 | 0.6.0 | 16 | 181,151 | 12,342 | 58,956 | 58,956 | 120,411 |
+| 同一组战斗帧 | 0.7.0 | 16 | 108,764 | 7,152 | 35,747 | 35,747 | 73,750 |
+| 第一回合行动段 | 0.6.0 | 13 | 146,975 | 12,342 | 47,764 | 47,764 | 97,531 |
+| 第一回合行动段 | 只换格式 | 13 | 88,380 | 7,152 | 29,012 | 29,012 | 59,829 |
+| 第一回合行动段 | 合并等待推演 | 9 | 63,364 | 7,899 | 20,831 | 20,831 | 42,940 |
+| 整个记录区间 | 0.6.0 | 53 | 363,169 | 43,828 | 118,181 | 118,181 | 242,130 |
+| 整个记录区间 | 只换格式 | 53 | 223,219 | 7,152 | 72,784 | 72,784 | 150,343 |
+| 整个记录区间 | 合并等待推演 | 49 | 198,203 | 7,899 | 64,603 | 64,603 | 133,454 |
+
+16 帧共 118 个候选，其中 76 个出牌、28 个技能、14 个结束回合。逐项检查原实例、目标、现场费用和效果，以及可见单位和状态。对应 10 次行动请求从 877 降至 384 token。只换格式时保留全部查询和行动，未新增 `get_state` 或 `get_definitions`。日志不含所有中间手牌，无法据此验证等待耗时或模型是否还会补查。
+
+第一回合第 59 至 113 步持续 237 秒，26 次模型响应中有 13 次只读文件。推演将 79→83、87→91、99→103、107→111 四对过渡与后续等待合并，保留旧回执与被拒绝的步骤，不重发。假设同一客户端均能内联、原计划不变且没有额外补查，该段可从 26 轮减至 9 轮。全段有 61 次模型响应，18 次回读中有 17 次独立占一轮，同一假设下推演为 40 轮。没有计入额外整备或领奖批处理的收益。8,000 字节是本组样本的目标，不保证其他客户端、复杂战斗和大厅也能内联。实际输出优先保留完整候选、代价和风险。
+
+复测时传入原会话的本地目录。脚本只读取旧输出，模拟游戏 I/O，不连接运行中的游戏。日志、存档和本地数据表不随源码分发。
+
+```powershell
+uv run --python 3.12 --script tests/replay_decisions.py "<会话目录>/.system_generated"
 ```
 
-从 `actions[].offers` 中选一个 `kind` 并沿用所在行的 `instance_id`。例如将备选移入主牌时，`submit_action` 的 `action` 为 `{"kind":"move_card","instance_id":"a7"}`。分解或卖牌须另传该项的 `price`，含 0。上例分解需支付 10 金币。`expected_gain` 只表示预计到账，`deck_blockers` 只说明限制，均不能作为报价。
+## 离线回归
 
-满位领奖时，先核对已翻开的牌和限制，腾位并关闭牌组后再核对原组实例、空位及新决策。领取后用 `get_build()` 核实实际入组，不能仅凭 `submitted` 确认成功。详见[从奖励页到实际入组](design.md#从奖励页到实际入组)。
+0.7.0 的 Release 构建无警告、无错误。`BridgeContracts`、56 项 stdio、5 项本机 HTTP、7 项计划回归及 3 项知识库检查均通过。[只读探针](playtest.md#recheck)在模拟房主与队友席各连续读取 10 次，零费与付费候选均通过。
 
 ## 离线测量
 
-本次用 0.5.5（`d7ed1e5`）和 0.6.0 分别启动 stdio 服务。两版都只传 `--session` 指向各自的临时目录，`get_state()` 无参数。对照使用相同的模拟快照、游戏回执和本机提取表，未启动游戏。数据只代表所列样本，**整局节省 80% 尚未验证**。
+以下保留 0.6.0 发布时的历史基线。用 0.5.5（`d7ed1e5`）和 0.6.0 分别启动 stdio 服务。两版都只传 `--session` 指向各自的临时目录，`get_state()` 无参数。对照使用相同的模拟快照、游戏回执和本机提取表，未启动游戏。数据只代表所列样本，**整局节省 80% 尚未验证**。
 
 用 `mcp==2.3.0` 和 `o200k_base` 统计返回 token 的中位数，包含当次 `hints`。旧版文本含缩进，旧版正文为紧凑序列化的 `structuredContent`。新版文本与正文相同。只读结构化结果的客户端看最后一列。
 
@@ -119,7 +136,7 @@
 - 整理按 `open_deck → move_card → close_deck`。满位领奖按 `get_state → open_deck → move_card → close_deck → choose_reward → get_build`，末步含 15 张起始牌和 23 张当前牌。`get_build` 的返回文本从 2,313 降到 1,728 token，紧凑正文均为 1,728 token。两条路径均未加补查。9 轮整理共 27 次返回，文本合计从 103,083 降到 46,736 token。9 轮领奖共 54 次返回，从 158,052 降到 84,718 token。
 - 队友 `instructions` 从 2,024 降到 420 token，14 项工具清单从 2,956 降到 2,144 token，单独计量。上表不含初始化、请求参数、准备调用和客户端封装。各场景调用频率不同，不能平均降幅推算整局成本。
 
-## 离线回归
+### 0.6.0 离线回归
 
 C# Release 构建为 0 警告、0 错误。`BridgeContracts` 全部通过，stdio 52 项、本机 HTTP 5 项、知识库 2 项测试均通过。[只读探针](playtest.md#recheck)在模拟房主和队友席位上各连续读取 10 次。
 
