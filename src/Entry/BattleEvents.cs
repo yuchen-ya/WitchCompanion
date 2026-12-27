@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Data.Save;
+using Fight.ActionCommand;
+using MemoryPack;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using Witch.Mod;
@@ -17,6 +19,7 @@ internal sealed partial class Battle
     internal int Generation { get; private set; }
     internal string? Result { get; private set; }
     internal bool FinalEncounter { get; private set; }
+    internal int HealthInterruption { get; private set; }
     private FightManager? joining;
     private int round;
     private double started;
@@ -26,6 +29,7 @@ internal sealed partial class Battle
     private bool refreshRequested;
     private bool waitingForHand;
     private CardItem? played;
+    private (CardItem Card, string RequestId)? requestedPlay;
     private ((DataConfig relic, int count)[] protocols, int power, int hp)? attempt;
     private DeckUI? deckSelection;
     private int deckOpenedFrame;
@@ -41,6 +45,7 @@ internal sealed partial class Battle
     }
 
     private readonly Dictionary<IDataConfig, Submission> pending = new();
+    private readonly DamageEvidence damage = new();
     private Dictionary<string, JObject> previousEnemies = new();
 
     internal void ClearRun()
@@ -52,12 +57,15 @@ internal sealed partial class Battle
         FinalEncounter = false;
         Singleton<EventCenter>.Instance.Clear(this);
         round = 0;
+        HealthInterruption = 0;
         events = new JArray();
         pending.Clear();
+        damage.Clear();
         previousEnemies.Clear();
         ended = ending = canAct = false;
         refreshRequested = waitingForHand = false;
         played = null;
+        requestedPlay = null;
         attempt = null;
         deckSelection = null;
         deckPicks = null;
@@ -113,6 +121,12 @@ internal sealed partial class Battle
             // The player turn also runs for skipped turns. For a playable turn, use the native start signal.
             hub.AddEventListener("StartRound" + local.InstanceId, () => started = Time.realtimeSinceStartupAsDouble, this);
             hub.AddEventListener("StartRoundEnd" + local.InstanceId, () => canAct = refreshRequested = true, this);
+            hub.AddEventListener("HpChange" + local.InstanceId, () =>
+            {
+                if (FightManager.Instance?.fightType == FightType.Player && local != null &&
+                    (local.Status.CurHp <= 0 || local.Status.MaxHp <= 0))
+                    RecordHealthInterruption("health_critical");
+            }, this);
             hub.AddEventListener<ActionData>("Action" + local.InstanceId, Submit, this);
             hub.AddEventListener<ActionData>("ActionAfter" + local.InstanceId, Observe, this);
             hub.AddEventListener<BurnData>("BurnCard" + local.InstanceId, burn =>
@@ -126,6 +140,13 @@ internal sealed partial class Battle
             }, this);
         });
         config.AddMethodHookBefore(typeof(FightUI), nameof(FightUI.onChangeTurnBtn), _ => ending = true);
+        config.AddMethodHookBefore(typeof(StatusManager), nameof(StatusManager.Resurrection), context =>
+        {
+            var status = (StatusManager)context.Target;
+            if (FightManager.Instance?.fightType == FightType.Player && ReferenceEquals(status, FightPlayer.Instance?.Status) &&
+                status.state == IStatusManager.State.Dead && !status.isResurrecting)
+                RecordHealthInterruption("resurrecting");
+        });
         config.AddMethodHookAfter(typeof(DeckUI), nameof(DeckUI.CreateDeckMenuForSelect), context =>
         {
             deckSelection = (DeckUI)context.Target;
@@ -174,7 +195,54 @@ internal sealed partial class Battle
             if (FightPlayer.Instance != null && (string)context.Arguments[0] == FightPlayer.Instance.InstanceId)
                 ended = true;
         });
+        InstallDamageHooks(config);
     }
+
+    private void InstallDamageHooks(ModConfig config)
+    {
+        config.AddMethodHookBefore(typeof(CustomDamageType), nameof(CustomDamageType.ApplyDamage), context =>
+        {
+            if (!ObservingDamage()) return;
+            var args = context.Arguments;
+            var target = (StatusManager)args[0];
+            var source = (StatusManager)args[3];
+            // The original hit path also turns hits against the first dead player into healing.
+            damage.Begin(args, target, source, FightManager.Instance.CanTriggerFirstDeadRevive(target, source));
+        });
+        config.AddMethodHookAfter(typeof(CustomDamageType), nameof(CustomDamageType.ShowDamage), context =>
+        {
+            damage.Show(context.Arguments[0], context.Arguments[3], (int)context.Arguments[1]);
+        });
+        config.AddMethodHookAfter(typeof(CustomDamageType), nameof(CustomDamageType.ApplyDamage), context =>
+        {
+            var args = context.Arguments;
+            int amount = damage.Finish(args);
+            if (amount > 0 && ObservingDamage() && PublicDamageUnit((StatusManager)args[0]) is { } target)
+                RecordDamage(DamageEvidence.Applied(target, PublicDamageUnit((StatusManager)args[3]),
+                    (string?)args[6], (string)args[5], amount));
+        });
+        config.AddMethodHookAfter(typeof(DamageText), "InternalExecute", context =>
+        {
+            if (!ObservingDamage()) return;
+            // The game skips the sender's copy of this replay. It has no effect definition ID.
+            var hit = MemoryPackSerializer.Deserialize<DamageText.DamageTextData>(((DamageText)context.Target).Value);
+            // Heal also sends DamageText, with an empty source.
+            if (hit.hit <= 0 || string.IsNullOrEmpty(hit.from) || string.IsNullOrEmpty(hit.to) ||
+                string.IsNullOrEmpty(hit.damageType)) return;
+            var units = FightManager.Instance.statuses;
+            if (!units.TryGetValue(hit.to, out var target) || PublicDamageUnit(target) is not { } targetId) return;
+            units.TryGetValue(hit.from, out var source);
+            RecordDamage(DamageEvidence.Replayed(targetId, PublicDamageUnit(source), hit.damageType, hit.hit));
+        });
+    }
+
+    private bool ObservingDamage() => Generation > 0 && Result == null && FightManager.Instance != null &&
+        FightManager.Instance.fightType is not (FightType.None or FightType.Win or FightType.Loss or FightType.Escape);
+
+    private static string? PublicDamageUnit(StatusManager? unit) =>
+        unit != null && unit.fatherObject != null && unit.gameObject.activeInHierarchy ? unit.InstanceId : null;
+
+    private void RecordDamage(JObject hit) => Log((string)hit["event"]!).Merge(hit);
 
     private void FinishAttempt()
     {
@@ -206,6 +274,14 @@ internal sealed partial class Battle
         var entry = Log("battle_result");
         entry["stage"] = "settlement";
         entry["outcome"] = result;
+    }
+
+    private void RecordHealthInterruption(string reason)
+    {
+        var entry = Log("health_interrupted");
+        entry["reason"] = reason;
+        HealthInterruption = events.Count;
+        refreshRequested = true;
     }
 
     private JObject Log(string kind, IDataConfig? data = null)
@@ -262,6 +338,7 @@ internal sealed partial class Battle
         if (changes.Count == 0) return;
         var entry = Log("visible_change");
         entry["evidence"] = "host_snapshot";
+        entry["change_source"] = "unknown";
         entry["changes"] = changes;
     }
 
@@ -273,7 +350,15 @@ internal sealed partial class Battle
         // A redraw creates a new hand object for the same underlying card.
         entry["card_id"] = action.data.InstanceID;
         var card = played;
-        if (card != null && ReferenceEquals(card.dataConfig, action.data)) entry["instance_id"] = HandId(card);
+        if (card != null && ReferenceEquals(card.dataConfig, action.data))
+        {
+            entry["instance_id"] = HandId(card);
+            if (requestedPlay is { } request && ReferenceEquals(request.Card, card))
+            {
+                entry["request_id"] = request.RequestId;
+                requestedPlay = null;
+            }
+        }
         if (card is AttackCardItem && action.data.scriptExecutor.Target is StatusManager target && target != null)
             entry["targets"] = new JArray(target.InstanceId);
         if (card != null && card.Tags.Contains("Instant")) entry["deferred"] = true;
@@ -309,6 +394,7 @@ internal sealed partial class Battle
             if (hp != 0 || shield != 0)
                 changes.Add(new JObject { ["instance_id"] = unit.InstanceId, ["hp_delta"] = hp, ["shield_delta"] = shield });
         }
+        entry["change_source"] = "unknown";
         entry["changes"] = changes;
     }
 }

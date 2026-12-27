@@ -203,12 +203,16 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         {
             if (files.TakeCommand(Inbox) is { } command)
             {
+                // A late status-panel callback must not overwrite the next command's receipt.
+                pendingInspection = null;
                 ack = Handle(command, state, ready);
                 bool afterSkill = (string?)ack?["status"] == "submitted" && (string?)command["kind"] == "use_skill";
                 state = Capture(ready, afterSkill);
                 if (afterSkill && decision.Id == null)
                     pollAt = Time.realtimeSinceStartup;
             }
+            else if (pendingInspection != null)
+                ack = pendingInspection(ready);
             else if (commandWaiting)
             {
                 // A contended inbox cannot turn the cheap wake check into a full poll every frame.
@@ -338,7 +342,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             }
         }
         if (ready)
-            decision.Refresh($"{run}/{battleNumber}/{state["phase"]}/{state["round"]}/{state["stage"]}", actions);
+            decision.Refresh($"{run}/{battleNumber}/{state["phase"]}/{state["round"]}/{state["stage"]}/{battle.HealthInterruption}", actions);
         state["actions"] = actions;
         state["decision_id"] = ready ? decision.Id : null;
         state["owner"] = owner;
@@ -432,6 +436,13 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             return Receipt(id, "ok");
         }
         if (owner != client) return Receipt(id, "rejected");
+        if (kind is "get_piles" or "get_teammates")
+        {
+            if (cmd["decision_id"]?.Type is not (null or JTokenType.Null) || cmd["instance_id"] != null ||
+                cmd["instance_ids"] != null || cmd["target_id"] != null || cmd["price"] != null)
+                return Receipt(id, "rejected");
+            return Inspect(cmd);
+        }
         if (kind == "send_emote")
         {
             if (cmd["instance_id"]?.Type != JTokenType.String)

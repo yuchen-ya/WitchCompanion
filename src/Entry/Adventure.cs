@@ -28,15 +28,19 @@ internal sealed partial class Adventure
     private ShopItem? pendingPurchase;
     private DataConfig? pendingItem;
     private int pendingPrice;
+    private int deckOpenedFrame = -1;
     private int relicChangeFrame = -1;
     private readonly HashSet<Transform> claimed = new();
     private GameExitUI? settlement;
-    private bool eventSubmitted;
+    private readonly AdventureTransitions transitions = new();
     private static readonly FieldInfo Evaluated = typeof(GameExitUI).GetField("hasEvaluated", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo Closed = typeof(GameExitUI).GetField("hasClosed", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo ChoiceData = typeof(CardChoiceItem).GetField("dataConfig", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo ChoiceReady = typeof(CardChoiceItem).GetField("canClick", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo IgnoreTriggerUntil = typeof(DialogueUI).GetField("ignoreTriggerUntil", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    private static readonly FieldInfo DialogueTyping = typeof(DialogueUI).GetField("typingSoundCoroutine", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    private static readonly FieldInfo WaitingQueue = typeof(UIManager).GetField("waitingQueue", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    private static readonly FieldInfo RewardMoney = typeof(BattleRewardsUI).GetField("Money", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo MapClosing = typeof(MapSelectUI).GetField("isCloseing", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo ScriptSelecting = typeof(ScriptExecutor).GetField("deckUiSelectBusy", BindingFlags.NonPublic | BindingFlags.Static)!;
     private static readonly FieldInfo FirstRelicWarning = typeof(ShopItem).GetField("firstBuy", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -46,11 +50,14 @@ internal sealed partial class Adventure
     internal void Install(ModConfig config)
     {
         // The last client can receive RpcTryChange during the same call.
-        config.AddMethodHookBefore(typeof(EventUI), nameof(EventUI.TryChangeMap), _ => eventSubmitted = true);
-        config.AddMethodHookBefore(typeof(MapManager), nameof(MapManager.TryChange), _ => ClearWait());
+        config.AddMethodHookBefore(typeof(EventUI), nameof(EventUI.TryChangeMap), _ => transitions.SubmitEvent());
+        // BattleRewardsUI.Entry calls TryChange before closing its window.
+        config.AddMethodHookBefore(typeof(MapManager), nameof(MapManager.TryChange), _ =>
+            transitions.TryChange(Open<BattleRewardsUI>() != null));
+        config.AddMethodHookBefore(typeof(CurtainTurnUI), nameof(CurtainTurnUI.Play), _ => ClearWait());
     }
 
-    internal void ClearWait() => eventSubmitted = false;
+    internal void ClearWait() => transitions.Clear();
 
     private static bool ReadyMarkVisible()
     {
@@ -107,8 +114,14 @@ internal sealed partial class Adventure
             state["animating"] = true;
             return;
         }
-        if (PlayerManager.Instance == null || PlayerManager.Instance.isServer != host || UIManager.Instance.InputObj != null ||
-            Open<CurtainTurnUI>() != null || Open<SettingUI>() != null ||
+        if (PlayerManager.Instance == null || PlayerManager.Instance.isServer != host) return;
+        // UIManager removes the curtain before OnDestroy releases the canvas.
+        if (Open<CurtainTurnUI>() != null || !UIManager.Instance.canvasTf.GetComponent<CanvasGroup>().blocksRaycasts)
+        {
+            state["animating"] = true;
+            return;
+        }
+        if (UIManager.Instance.InputObj != null || Open<SettingUI>() != null ||
             Open<BackpackUI>() != null || Open<DictionaryUI>() != null) return;
         if (Open<GameExitUI>() is { } exit)
         {
@@ -135,6 +148,8 @@ internal sealed partial class Adventure
                 () => Open<ItemShowUI>() != popup);
             return;
         }
+        if (AdventureTransitions.WaitingForItem(state,
+            (Dictionary<string, Queue<string>>)WaitingQueue.GetValue(UIManager.Instance)!)) return;
         if (Open<DeckUI>() is { } selector)
         {
             state["phase"] = "card_selection";
@@ -144,80 +159,89 @@ internal sealed partial class Adventure
             return;
         }
         // Close removes the selector from UIManager before OnDisable commits the charge.
-        if (enchantSelector != null && enchantSelector.isActiveAndEnabled) return;
+        if (enchantSelector != null && enchantSelector.isActiveAndEnabled)
+        {
+            state["phase"] = "card_selection";
+            state["animating"] = true;
+            var selected = enchantSelector.GetComponentsInChildren<DisplayCard>().FirstOrDefault(card => card.isSelect);
+            state["enchantment"] = Enchantment(selected?.dataConfig.InstanceID);
+            return;
+        }
         enchantSelector = null;
         if (Open<DialogueUI>() is { } dialogue)
         {
             state["phase"] = "dialogue";
             if (dialogue.transform.Find("History").gameObject.activeInHierarchy) return;
+            // ShowChoice follows DOText. Never bind the trigger to a partial line
+            // or to the old option buttons pending destruction after a click.
+            if (!AdventureTransitions.DialogueReady(state, DialogueTyping.GetValue(dialogue) != null,
+                Time.unscaledTime, (float)IgnoreTriggerUntil.GetValue(dialogue)!)) return;
             state["dialogue"] = dialogue.transform.Find("Content/text")?.GetComponent<TMP_Text>()?.text;
             foreach (var button in dialogue.transform.Find("Options").GetComponentsInChildren<ButtonManager>())
                 if (Enabled(button) && button.name.StartsWith("Item_", StringComparison.Ordinal))
                     Offer("choose_option", button.onClick.Invoke, Option(button, button.buttonText));
             var trigger = dialogue.transform.Find("Content/trigger").GetComponent<Button>();
-            if (offers.Count == 0 && trigger.isActiveAndEnabled && trigger.IsInteractable() &&
-                Time.unscaledTime >= (float)IgnoreTriggerUntil.GetValue(dialogue)!)
+            if (offers.Count == 0 && trigger.isActiveAndEnabled && trigger.IsInteractable())
                 Offer("advance_dialogue", trigger.onClick.Invoke, new JObject { ["text"] = state["dialogue"] });
             return;
         }
         if (Open<OutDeckUI>() is { } deck)
         {
             state["phase"] = "deck";
-            Deck(deck);
+            if (!transitions.CanPrepare(state, ReadyMarkVisible())) return;
+            // ShowMsg repopulates pooled slots at frame end. Hide disables input before fading out.
+            if (deckOpenedFrame == Time.frameCount || !deck.GetComponent<CanvasGroup>().blocksRaycasts ||
+                Open<MapSelectUI>() is { } underlyingMap && MapBusy(underlyingMap))
+                state["animating"] = true;
+            else Deck(deck, state);
             return;
         }
         if (Open<CardChoiceUI>() is { } choice)
         {
             state["phase"] = "card_reward";
-            var role = RoleTable.Instance;
-            if (!choice.transform.Find("Button").gameObject.activeInHierarchy) return;
-            // Start creates the three cards. Their fade completes after the skip button appears.
-            var cards = choice.GetComponentsInChildren<CardChoiceItem>();
-            if (!choice.didStart || cards.Length == 0 || cards.Any(item => !(bool)ChoiceReady.GetValue(item)!))
-            {
-                state["animating"] = true;
-                return;
-            }
-            ButtonAt(choice.transform, "Button", "skip_reward", accepted: () => Open<CardChoiceUI>() != choice);
-            if (role.UnCardList.Count >= role.MaxAlCardCount)
-            {
-                OpenDeck();
-                return;
-            }
-            foreach (var item in cards)
-            {
-                var button = item.GetComponent<Button>();
-                if (button.isActiveAndEnabled && button.IsInteractable() &&
-                    ChoiceData.GetValue(item) is DataConfig data)
-                    Offer("choose_reward", button.onClick.Invoke, BuildSnapshot.Definition(data), () => role.UnCardList.Contains(data));
-            }
+            CardReward(choice, state);
             return;
         }
         if (Open<BattleRewardsUI>() is { } rewards)
         {
             state["phase"] = "rewards";
-            // Start builds the reward list. A seventh relic is moved to reserve two frames later.
-            if (!rewards.didStart || RoleTable.Instance.relicList.Count > RelicSlots)
+            // Start builds the reward list.
+            if (!rewards.didStart)
             {
                 state["animating"] = true;
                 return;
             }
             if (Blessing(rewards.transform, state) || rewards.itemList == null) return;
+            state["card_rewards_remaining"] = rewards.CardCount;
             foreach (var item in rewards.itemList.GetComponentsInChildren<PointUse>())
             {
                 var button = item.GetComponent<ButtonManager>();
                 if (!Enabled(button) || claimed.Contains(item.transform)) continue;
                 var reward = Option(item, Label(item.transform, "Normal/texts/title"));
                 reward["description"] = Label(item.transform, "Normal/texts/description");
+                // RandomSetCard and RandomAddBless both set RewardType to "Bless".
+                bool card = item.RewardType == "Bless" &&
+                    item.transform.Find("Normal/texts/Icon").GetComponent<Image>().sprite == rewards.cardIcon;
+                reward["reward_type"] = card ? "Card" : item.RewardType;
                 if (item.dataConfig != null) reward["definition_id"] = item.dataConfig.data["Id"];
                 if (item.RewardType == "Relic") reward["destination"] = RelicDestination;
+                if (item.RewardType == "Money" && int.TryParse(item.itemDescription, out int displayed))
+                {
+                    // Native modes add one money row. Its label is fixed at creation,
+                    // but claiming uses the current multiplier and remaining balance cap.
+                    var role = RoleTable.Instance;
+                    reward["display_gain"] = displayed;
+                    reward["expected_gain"] = AdventureTransitions.ExpectedGain(
+                        (int)RewardMoney.GetValue(rewards)!, role.MoneyMultiplier, role.Money);
+                }
                 Offer("choose_reward", () =>
                 {
                     claimed.Add(item.transform);
                     button.onClick.Invoke();
-                }, reward);
+                }, reward, () => !card || Open<CardChoiceUI>() != null);
             }
-            ButtonAt(rewards.transform, "Window Manager/Close", "finish_rewards", accepted: () => Open<BattleRewardsUI>() != rewards);
+            if (rewards.CardCount == 0)
+                ButtonAt(rewards.transform, "Window Manager/Close", "finish_rewards", accepted: () => Open<BattleRewardsUI>() != rewards);
             return;
         }
         if (Open<FightUI>() is { } fight && fight.chest != null && fight.chest.activeInHierarchy)
@@ -293,7 +317,11 @@ internal sealed partial class Adventure
         {
             state["phase"] = "map";
             if (ReadyMarkVisible()) state["waiting_for_team"] = true;
-            if (map.cardContainer == null || map.IsAnimating || (bool)MapClosing.GetValue(map)!) return;
+            if (MapBusy(map))
+            {
+                state["animating"] = true;
+                return;
+            }
             var route = new JArray();
             foreach (Transform node in map.transform.Find("Map/NodeContent"))
             {
@@ -304,14 +332,61 @@ internal sealed partial class Adventure
             Map(map, host);
             TopBarRelics();
         }
-        else if (eventSubmitted || ReadyMarkVisible()) state["waiting_for_team"] = true;
+        else if (!transitions.CanPrepare(state, ReadyMarkVisible())) return;
         OpenDeck();
     }
+
+    private static bool MapBusy(MapSelectUI map) =>
+        map.cardContainer == null || map.IsAnimating || (bool)MapClosing.GetValue(map)!;
 
     private void OpenDeck()
     {
         if (Open<TopBarUI>() is { } bar && ReferenceEquals(bar.roleTable, RoleTable.Instance))
-            ButtonAt(bar.transform, "Content/Buttons/CardBack", "open_deck", accepted: () => Open<OutDeckUI>() != null);
+            ButtonAt(bar.transform, "Content/Buttons/CardBack", "open_deck", accepted: () =>
+            {
+                deckOpenedFrame = Time.frameCount;
+                return Open<OutDeckUI>() != null;
+            });
+    }
+
+    private void CardReward(CardChoiceUI choice, JObject state)
+    {
+        var cards = choice.GetComponentsInChildren<CardChoiceItem>();
+        // FadeIn sets canClick before DORotate(Vector3.zero) finishes. The text can
+        // already be opaque on that frame, so check the face orientation as well.
+        if (!choice.didStart || cards.Length == 0 || cards.Any(item => !(bool)ChoiceReady.GetValue(item)! ||
+            item.transform.rotation != Quaternion.identity ||
+            item.transform.Find("Front/字体/msgTxt").GetComponent<TMP_Text>().alpha < 1f))
+        {
+            state["animating"] = true;
+            return;
+        }
+
+        var role = RoleTable.Instance;
+        int count = role.UnCardList.Count;
+        bool full = count >= role.MaxAlCardCount;
+        var candidates = new JArray();
+        var reward = new JObject
+        {
+            ["candidates"] = candidates, ["reserve_count"] = count, ["reserve_max"] = role.MaxAlCardCount
+        };
+        if (full) reward["blocked_reason"] = "reserve_full";
+        state["card_reward"] = reward;
+        foreach (var item in cards)
+        {
+            var data = (DataConfig)ChoiceData.GetValue(item)!;
+            var face = BuildSnapshot.CardFace(item.transform, data);
+            candidates.Add(face);
+            var button = item.GetComponent<Button>();
+            // The child Trigger's Image receives UI clicks independently of ObjectGroup's colliders.
+            if (!button.isActiveAndEnabled || !button.IsInteractable())
+                face["blocked_reason"] = "button_disabled";
+            else if (!full)
+                Offer("choose_reward", button.onClick.Invoke, BuildSnapshot.Definition(data),
+                    () => role.UnCardList.Count == count + 1 && role.UnCardList.Contains(data));
+        }
+        ButtonAt(choice.transform, "Button", "skip_reward", accepted: () => Open<CardChoiceUI>() != choice);
+        OpenDeck();
     }
 
     private void Map(MapSelectUI map, bool host)
@@ -446,6 +521,16 @@ internal sealed partial class Adventure
         return true;
     }
 
+    private JObject Enchantment(string? selected = null)
+    {
+        var seal = BuildSnapshot.Definition(pendingItem!);
+        seal["name"] = pendingPurchase!.itemName;
+        seal["effect"] = pendingPurchase.itemDescription;
+        seal["price"] = pendingPrice;
+        if (selected != null) seal["selected_instance_id"] = selected;
+        return seal;
+    }
+
     private void SelectCard(DeckUI selector, JObject state, bool enchant)
     {
         var content = selector.transform.Find("Window Manager/Windows/新牌堆/Content");
@@ -453,7 +538,11 @@ internal sealed partial class Adventure
         state["dialogue"] = Label(content, "Description");
         ButtonAt(selector.transform, "ExitButton", "cancel", Option(selector, enchant ? "取消铭刻" : "关闭选牌"),
             () => Open<DeckUI>() != selector);
-        if (enchant && !Pending(Open<CardEnchUI>())) return;
+        if (enchant)
+        {
+            if (!Pending(Open<CardEnchUI>())) return;
+            state["enchantment"] = Enchantment();
+        }
         var role = RoleTable.Instance;
         var list = content.Find("List View Custom/Scroll Area/List");
         foreach (var card in list.GetComponentsInChildren<DisplayCard>())
@@ -473,8 +562,10 @@ internal sealed partial class Adventure
             }
             option["price"] = pendingPrice;
             option["seal"] = BuildSnapshot.Definition(pendingItem!);
+            option["zone"] = role.cardList.Contains(data) ? "deck" : "reserve";
             Offer("choose_enchant_card", button.onClick.Invoke, option,
-                () => card == null || card.isSelect || role.enchasedDict.ContainsKey(data.InstanceID));
+                () => (Open<DeckUI>() != selector && card != null && card.isSelect) ||
+                    (role.enchasedDict.TryGetValue(data.InstanceID, out var seal) && seal == pendingItem));
         }
     }
 
@@ -489,10 +580,19 @@ internal sealed partial class Adventure
             bool random = slot.ItemType == "RandomBlessing";
             if (random ? shop is not DestinyTreeUI tree || tree.Cost != slot.itemPrice : slot.dataConfig == null) continue;
             var button = slot.transform.Find("val").GetComponent<ButtonManager>();
-            JObject item = random ? Option(slot, slot.ItemType) : BuildSnapshot.Definition(slot.dataConfig!);
+            JObject item;
+            if (slot.ItemType == "Card")
+                item = BuildSnapshot.CardFace(slot.transform.Find("CardItem"), slot.dataConfig!);
+            else
+            {
+                item = random ? Option(slot, slot.ItemType) : BuildSnapshot.Definition(slot.dataConfig!);
+                item["name"] = Label(slot.transform, "Item/name/Title");
+                item["effect"] = random ? slot.keywordDisplay.text : slot.itemDescription;
+                if (!random) item["rarity"] = int.Parse(slot.dataConfig!.data["Rarity"]);
+            }
             item["price"] = slot.itemPrice;
             item["type"] = slot.ItemType;
-            item["effect"] = slot.itemDescription;
+            if (slot.ItemType == "EnchTag") item["preview_only"] = true;
             if (slot.ItemType == "Relic")
             {
                 item["destination"] = RelicDestination;
@@ -509,12 +609,13 @@ internal sealed partial class Adventure
                 pendingItem = slot.dataConfig;
                 pendingPrice = slot.itemPrice;
                 int previousCount = role.BuyBlessCount;
+                int money = role.Money;
                 // EnchTag's native button calls EnchTryBuy. TryBuy would charge twice.
                 button.onClick.Invoke();
                 if (slot.ItemType == "EnchTag")
                 {
                     enchantSelector = Open<DeckUI>();
-                    return enchantSelector != null;
+                    return enchantSelector != null && (int)role.Money == money;
                 }
                 if (random) return role.BuyBlessCount > previousCount;
                 if (slot.ItemType == "Relic" && UIManager.Instance.WindowObj != null)
@@ -588,7 +689,7 @@ internal sealed partial class Adventure
     {
         // The context menu includes Lucky. The native Money setter only applies MoneyMultiplier.
         offer["price"] = (int)(basePrice * role.MoneyCal);
-        offer["expected_gain"] = Math.Min(int.MaxValue - 1 - (int)role.Money, (long)basePrice * role.MoneyMultiplier / 100);
+        offer["expected_gain"] = AdventureTransitions.ExpectedGain(basePrice, role.MoneyMultiplier, role.Money);
     }
 
     private static bool CardRemoved(RoleTable role, DataConfig card) =>
@@ -598,14 +699,15 @@ internal sealed partial class Adventure
     {
         var item = CardRemoval(role, card, equipped);
         SalePrice(item, role, 20 * int.Parse(card.data.GetValueOrDefault("Rarity", "1")));
+        int balance = (int)role.Money + (int)item["expected_gain"]!;
         Offer("sell_card", () =>
         {
             sell();
             if (slot.floatingWindow.showItem == slot.transform) slot.HideFloatingWindow();
-        }, item, () => CardRemoved(role, card));
+        }, item, () => CardRemoved(role, card) && (int)role.Money == balance);
     }
 
-    private void Deck(OutDeckUI deck)
+    private void Deck(OutDeckUI deck, JObject state)
     {
         var role = RoleTable.Instance;
         if (deck.OutDeckUIData.Id != role.Id ||
@@ -617,35 +719,57 @@ internal sealed partial class Adventure
             UIManager.Instance.GetUI<CardEnchUI>(nameof(CardEnchUI)) != null;
         bool slotMode = GameSaveManager.GetSaveType() == "Slot";
         int money = role.Money;
+        var blockers = new JArray();
         foreach (var card in deck.GetComponentsInChildren<ShowCard>())
         {
             if (card.cardShowUI != deck || card.dataConfig == null || !card.canClick || card.isDrag) continue;
             var data = card.dataConfig;
             bool equipped = role.cardList.Contains(data);
             if (equipped != card.ifEquipped || (!equipped && !role.UnCardList.Contains(data))) continue;
-            bool removable = !equipped || role.cardList.Count > role.CardBottomCount;
-            if (equipped ? removable && role.UnCardList.Count < role.MaxAlCardCount : role.cardList.Count < role.CardTopCount)
+            bool minimum = equipped && role.cardList.Count <= role.CardBottomCount;
+            string? moveBlock = null;
+            if (minimum) moveBlock = "deck_min";
+            else if (equipped && role.UnCardList.Count >= role.MaxAlCardCount) moveBlock = "reserve_full";
+            else if (!equipped && role.cardList.Count >= role.CardTopCount) moveBlock = "deck_max";
+            if (moveBlock == null)
             {
                 var move = BuildSnapshot.Definition(data);
                 move["destination"] = equipped ? "reserve" : "deck";
-                Offer("move_card", card.MoveItem, move, () => (equipped ? role.UnCardList : role.cardList).Contains(data));
+                Offer("move_card", card.MoveItem, move, () => role.cardList.Contains(data) == !equipped &&
+                    role.UnCardList.Contains(data) == equipped && (int)role.Money == money);
             }
 
-            if (!removable || !CanRemoveCard(data, slotMode)) continue;
-            bool curse = data.data["Type"] == "诅咒";
+            int price = card.DestroyCost;
+            string? removeBlock = null;
+            if (minimum) removeBlock = "deck_min";
+            else if (!CanRemoveCard(data, slotMode)) removeBlock = "protected";
+            else if (!selling && price < 0) removeBlock = "invalid_price";
+            else if (!selling && money < price) removeBlock = "insufficient_money";
+            else if (data.data["Type"] == "诅咒" && role.VarsMap["Wisdom"] < (selling ? 20 : price))
+                removeBlock = "insufficient_wisdom";
+
+            if (moveBlock != null || removeBlock != null)
+            {
+                var blocked = new JObject { ["instance_id"] = data.InstanceID, ["zone"] = equipped ? "deck" : "reserve" };
+                if (moveBlock != null) blocked["move"] = moveBlock;
+                if (removeBlock != null) blocked["remove"] = removeBlock;
+                if (removeBlock == "insufficient_money") blocked["price"] = price;
+                blockers.Add(blocked);
+            }
+            if (removeBlock != null) continue;
             if (selling)
             {
-                if (!curse || role.VarsMap["Wisdom"] >= 20) OfferCardSale(card, role, data, equipped, card.SellItem);
+                OfferCardSale(card, role, data, equipped, card.SellItem);
                 continue;
             }
-            int price = card.DestroyCost;
-            if (price < 0 || money < price || curse && role.VarsMap["Wisdom"] < price) continue;
             var item = CardRemoval(role, data, equipped);
             item["price"] = price;
             Offer("decompose_card", card.DecomposeItem, item,
                 () => CardRemoved(role, data) && (int)role.Money == money - price);
         }
-        Offer("close_deck", deck.Hide);
+        if (blockers.Count != 0) state["deck_blockers"] = blockers;
+        Offer("close_deck", deck.Hide, accepted: () => Open<OutDeckUI>() != deck ||
+            !deck.GetComponent<CanvasGroup>().blocksRaycasts);
     }
 
     // Opening a menu mutates UI state. Do so only for an explicit action and

@@ -1,8 +1,16 @@
 # ===== 本地隐私 / 环境文件（不入库）=====
 AGENTS.md
 *.local.json
+.env
+.env.local
 # 本机实测交接单，含存档备份位置和录制配置。
 /docs/sky-host.md
+# 含玩家昵称的截图、原始录像和游戏存档。
+/docs/assets/lobby-party.jpg
+*.mp4
+*.mkv
+*.sav
+*.sav.*
 # 本地游戏数据，仅用于核对卡牌和战斗规则。
 /reference/game-data/
 # 上传器项目记录属于具体的工坊作品，不能混进源码或首次发布包。
@@ -12,6 +20,7 @@ AGENTS.md
 ai-root.txt
 
 # ===== 构建产物 =====
+/out/
 __pycache__/
 bin/
 obj/

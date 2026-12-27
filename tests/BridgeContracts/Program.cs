@@ -7,6 +7,9 @@ var directory = Directory.CreateTempSubdirectory("WitchCompanion-");
 try
 {
     Camp();
+    CardCosts();
+    AdventureTransitionContracts.Run();
+    DamageContracts.Run();
     RunTests(new SessionFiles(directory.FullName), directory.FullName);
     HostDebug(new SessionFiles(directory.FullName), directory.FullName);
     ResumeAdventure(new SessionFiles(directory.FullName), directory.FullName);
@@ -17,6 +20,23 @@ try
 finally
 {
     directory.Delete(recursive: true);
+}
+
+static void CardCosts()
+{
+    var card = new Dictionary<string, string> { ["Type"] = "消耗技能牌", ["Expend"] = "" };
+    Require(!CardPlayCost.TryReadBase(card, out _) && CardPlayCost.BlockedReason(card) == "skill_only",
+        "Accepted a career skill with a blank Expend as a free hand card");
+    card.Remove("Expend");
+    Require(!CardPlayCost.TryReadBase(card, out _) && CardPlayCost.BlockedReason(card) == "skill_only",
+        "Lost skill restriction when the game omits the blank field");
+    card["Expend"] = "0";
+    Require(CardPlayCost.TryReadBase(card, out var cost) && cost == 0 && CardPlayCost.BlockedReason(card) == null,
+        "Blocked a card with a real zero cost");
+    card.Remove("Expend");
+    card["Type"] = "诅咒";
+    Require(!CardPlayCost.TryReadBase(card, out _) && CardPlayCost.BlockedReason(card) == null,
+        "Classified a card without a cost as a career skill");
 }
 
 static void CopyMcpSetup(DirectoryInfo directory)
@@ -193,6 +213,10 @@ static void NativeParty(DirectoryInfo root)
             ["current_build"] = new JObject { ["deck"] = new JArray("a", "b") }
         },
         ["selection_cards"] = new JArray(new JObject { ["instance_id"] = "selection" }),
+        ["card_reward"] = new JObject { ["candidates"] = new JArray("private") },
+        ["card_rewards_remaining"] = 2,
+        ["deck_blockers"] = new JArray("held"),
+        ["enchantment"] = new JObject { ["selected_instance_id"] = "held" },
         ["decision_id"] = "local-choice",
         ["emotes"] = new JArray(new JObject { ["instance_id"] = "offer" }),
         ["restart_requested"] = true,
@@ -205,6 +229,8 @@ static void NativeParty(DirectoryInfo root)
         var snapshot = slot.Files.Read("host")!;
         var player = (JObject)snapshot["player"]!;
         Require(player["hand"] == null && player["hand_ready"] == null && player["pending_cards"] == null &&
+                snapshot["card_reward"] == null && snapshot["card_rewards_remaining"] == null &&
+                snapshot["deck_blockers"] == null && snapshot["enchantment"] == null &&
                 snapshot["selection_cards"] == null && snapshot["decision_id"] == null && snapshot["emotes"] == null,
             "Native host exposed private cards or action candidates");
         Require((int)player["hp"]! == 20 && player["current_build"]?["deck"] is JArray { Count: 2 } &&
@@ -271,6 +297,19 @@ static void RunTests(SessionFiles files, string root)
     Frame();
     Require(!State()["actions"]!.HasValues, "Unclaimed seat exposed actions");
     Send(Command("claim_seat"), "ok", 0.016f);
+    var activeDecision = State()["decision_id"];
+    foreach (var query in new[] { "get_piles", "get_teammates" })
+    {
+        var inspect = Command(query);
+        inspect.Remove("decision_id");
+        Send(inspect, "ok");
+        var foreignQuery = Command(query);
+        foreignQuery.Remove("decision_id");
+        foreignQuery["client_id"] = "other-agent";
+        Send(foreignQuery, "rejected");
+    }
+    Require(JToken.DeepEquals(activeDecision, State()["decision_id"]) && Battle.Plays.Count == 0,
+        "Read-only inspection changed the play window");
     var foreign = Play();
     foreign["client_id"] = "other-agent";
     Send(foreign, "rejected");
@@ -342,6 +381,11 @@ static void RunTests(SessionFiles files, string root)
     Require((string?)shown["name"] == "挥手" && (string?)shown["source"] == "companion" &&
         (string?)shown["character_name"] == "奈奈" && JToken.DeepEquals(beforeEmote, State()["decision_id"]) &&
         State()["messages"] == null && Battle.Plays.Count == 0, "Emote changed a battle decision or exposed chat");
+
+    var beforeResurrection = Play();
+    Battle.Interruptions++;
+    Send(beforeResurrection, "stale");
+    Require(Battle.Plays.Count == 0, "Played after a death and resurrection between snapshots");
 
     var removed = Play();
     OfferCard(1, "m1");

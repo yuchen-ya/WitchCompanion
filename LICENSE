@@ -25,7 +25,9 @@ SOFTWARE.
 Third-Party Notices:
 - Workshop release packages bundle `Mono.Cecil.dll` (MIT License,
   Copyright (c) 2008-2015 Jb Evain, Copyright (c) 2008-2011 Novell, Inc.).
-  See `scripts/Mono.Cecil.LICENSE.txt`.
-- This repository contains no original game assets, binaries, or data tables
-  from *Witch's Apocalyptic Journey* (《魔女：终末旅途》). Game reference
-  tables are extracted locally from the user's own Steam installation.
+  See `scripts/Mono.Cecil.LICENSE.txt` in the source distribution or
+  `Setup/lib/Mono.Cecil.LICENSE.txt` in the Workshop package.
+- The MIT license above applies to WitchCompanion. Game artwork and UI
+  visible in screenshots of *Witch's Apocalyptic Journey* (《魔女：终末旅途》)
+  remain the property of their respective rights holders. Game binaries
+  and data tables are obtained from the user's own Steam installation.

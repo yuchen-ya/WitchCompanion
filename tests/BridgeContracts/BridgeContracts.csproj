@@ -11,8 +11,11 @@
     <Compile Include="../../src/Entry/AiParty.cs" />
     <Compile Include="../../src/Entry/McpLink.cs" />
     <Compile Include="../../src/Entry/AdventureJournal.cs" />
+    <Compile Include="../../src/Entry/AdventureTransitions.cs" />
     <Compile Include="../../src/Entry/DecisionWindow.cs" />
     <Compile Include="../../src/Entry/CampRules.cs" />
+    <Compile Include="../../src/Entry/CardPlayCost.cs" />
+    <Compile Include="../../src/Entry/DamageEvidence.cs" />
     <Compile Include="../../src/Entry/SessionFiles.cs" />
   </ItemGroup>
 </Project>

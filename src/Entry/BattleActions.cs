@@ -43,6 +43,45 @@ internal sealed partial class Battle
             card.transform.parent.GetComponent<ButtonManager>() is { isActiveAndEnabled: true, isInteractable: true })
         .OrderBy(card => card.dataConfig.InstanceID, StringComparer.Ordinal).ToArray();
 
+    internal JObject? Piles()
+    {
+        var screen = Screen;
+        if (Joining || screen == null || !screen.started || !screen.isActiveAndEnabled || Blocked() ||
+            FightPlayer.Instance == null || FightManager.Instance == null ||
+            FightManager.Instance.fightType is FightType.None or FightType.Win or FightType.Loss or FightType.Escape ||
+            deckSelection != null || UIManager.Instance.GetUI<DeckUI>("DeckUI") != null) return null;
+
+        static bool Clickable(Transform pile) =>
+            pile.GetComponent<ButtonManager>() is { isActiveAndEnabled: true, isInteractable: true } &&
+            UIUtil.CheckClickable(pile);
+
+        // Opening DeckUI would run InitScript on every DisplayCard and emit SelectCardEnd on close.
+        static JObject Card(DataConfig card)
+        {
+            var item = BuildSnapshot.Definition(card);
+            item["name"] = card.data.Localize(card.FaceKey("Name"));
+            item["rarity"] = int.Parse(card.data["Rarity"]);
+            if (RoleTable.Instance.enchasedDict.TryGetValue(card.InstanceID, out var seal))
+                item["seal"] = BuildSnapshot.Definition(seal);
+            return item;
+        }
+
+        var result = new JObject();
+        var cards = FightCardManager.Instance;
+        if (Clickable(screen.transform.Find("Left/Card")))
+        {
+            // DrawCard takes the last card in cardList. Never return that list's order.
+            result["draw"] = new JArray(cards.cardList.OrderBy(c => c.InstanceID, StringComparer.Ordinal).Select(Card));
+            result["draw_order"] = "hidden";
+        }
+        if (Clickable(screen.UsedCardList))
+        {
+            result["used"] = new JArray(cards.usedCardList.Select(Card));
+            result["used_order"] = "display";
+        }
+        return result.HasValues ? result : null;
+    }
+
     private static bool CanSelectHandCard(CardItem card) => card.isActiveAndEnabled && !card.hasUse &&
         (!(FightUI.SelectType is "Burn" or "Throw") || !card.Tags.Contains("Froze"));
 
@@ -70,6 +109,10 @@ internal sealed partial class Battle
         return protocols.Any(p => p.count < 0) ? Array.Empty<(DataConfig, int)>() : protocols;
     }
 
+    private bool CanPlay(IStatusManager status) =>
+        canAct && !ended && !ending && CardItem.canUse &&
+        status is StatusManager { state: IStatusManager.State.Default, CurHp: > 0, MaxHp: > 0, isResurrecting: false };
+
     private void AddActions(FightUI screen, JObject state, JArray actions)
     {
         if (!screen.isActiveAndEnabled || Blocked() ||
@@ -79,7 +122,7 @@ internal sealed partial class Battle
         if (deckSelection != null && deck != deckSelection) return;
         if (deck != null && deck.isActiveAndEnabled)
         {
-            // A normal draw/discard pile viewer has no selection contract. Never enumerate it.
+            // A normal pile viewer has no selection contract.
             if (deck != deckSelection) return;
             state["selection"] = "Deck";
             // In the creation frame Unity has not yet laid out the exit button.
@@ -140,7 +183,7 @@ internal sealed partial class Battle
         }
 
         var local = FightPlayer.Instance;
-        if (!canAct || ended || ending || !CardItem.canUse || local.Status.state != IStatusManager.State.Default ||
+        if (!CanPlay(local.Status) ||
             screen.turnButton == null || !screen.turnButton.isActiveAndEnabled || !screen.turnButton.isInteractable ||
             screen.createCardQueue.Count > 0 || Hand().Any(c => c.draging || c is AttackCardItem { isLine: true })) return;
 
@@ -160,6 +203,10 @@ internal sealed partial class Battle
                 ["face"] = card.Vars.TryGetValue("Face", out var face) ? face : "",
                 ["cost"] = cost.debit, ["required_power"] = cost.required
             };
+            // ICard exposes the Joker seal on the disguised hand card.
+            if (RoleTable.Instance.enchasedDict.TryGetValue(card.dataConfig.InstanceID, out var seal) &&
+                seal.data["Id"].Replace("*", "") == "enchtag_16")
+                action["seal"] = new JObject { ["definition_id"] = "enchtag_16", ["name"] = seal.data.Localize("Name") };
             if (insufficient)
             {
                 action["source"] = "relic_35";
@@ -256,7 +303,8 @@ internal sealed partial class Battle
                 if (card == null || Cost(card) is not { } cost ||
                     overclock != (cost.required > FightPlayer.Instance.CurPowerCount)) return "stale";
                 int before = events.Count;
-                if (card is AttackCardItem attack)
+                var attack = card as AttackCardItem;
+                if (attack != null)
                 {
                     if (target == null || !Allows(attack, target)) return "stale";
                     // Both paths are needed. TrueUse reads hitEnemy again after the native acceptance event.
@@ -264,17 +312,22 @@ internal sealed partial class Battle
                     attack.scriptExecutor.Target = target;
                     attack.scriptExecutor.Object.Clear();
                     attack.scriptExecutor.Object.Add(target);
-                    try { attack.TrueUse(); }
-                    finally
+                }
+                if (!overclock) requestedPlay = (card, (string)command["request_id"]!);
+                try { card.TrueUse(); }
+                finally
+                {
+                    requestedPlay = null;
+                    if (attack != null)
                     {
                         CardTarget.SetValue(attack, null);
                         attack.scriptExecutor.Target = null;
                     }
                 }
-                else card.TrueUse();
                 string expected = overclock ? "overclock" : "submitted";
                 return events.Skip(before).Any(e => (string?)e["event"] == expected &&
-                    (string?)e["instance_id"] == id) ? "submitted" : "unconfirmed";
+                    (string?)e["instance_id"] == id && (overclock || (string?)e["request_id"] == (string?)command["request_id"]))
+                    ? "submitted" : "unconfirmed";
 
             case "use_skill":
                 var skill = Skills(ui).FirstOrDefault(s => s.dataConfig.InstanceID == id);

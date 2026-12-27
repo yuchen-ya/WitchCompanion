@@ -75,6 +75,8 @@ internal sealed partial class Battle
         player["power"] = local.CurPowerCount;
         player["max_power"] = local.MaxPowerCount;
         player["ended"] = ended;
+        player["action_ready"] = CanPlay(self);
+        player["resurrecting"] = self.isResurrecting;
         if (RoleTable.Instance == null || screen == null || !screen.started) return;
         var resources = new JObject();
         foreach (var key in new[] { "popularity", "Soul", "Sin", "DoomPower" })
@@ -101,6 +103,9 @@ internal sealed partial class Battle
     private static void DescribeUnit(JObject item, StatusManager unit)
     {
         item["instance_id"] = unit.InstanceId;
+        item["name"] = unit.Name;
+        item["relation"] = unit.fatherObject is FightPlayer ? "self" : unit.fatherObject is Enemy ? "enemy" : "ally";
+        item["kind"] = unit.fatherObject is Enemy ? "enemy" : unit.fatherObject is Partner ? "partner" : "player";
         item["hp"] = unit.CurHp;
         item["max_hp"] = unit.MaxHp;
         item["shield"] = unit.Defend;
@@ -182,7 +187,7 @@ internal sealed partial class Battle
     // The native payment gate uses the uncapped base cost. The actual debit caps the base at four.
     private static (int required, int debit)? Cost(CardItem card)
     {
-        if (!card.data.TryGetValue("Expend", out var raw) || !int.TryParse(raw, out int cost)) return null;
+        if (!CardPlayCost.TryReadBase(card.data, out int cost)) return null;
         float multiplier = FightPlayer.Instance.Status.dynamicVariables.TryGetValue("CardCost", out float factor) ? factor : 1f;
         int scaled = (int)(cost * multiplier);
         int extra = Number(card.Vars, "TotalExCost") + Number(card.Vars, "ExCost") + Number(card.Vars, "OnceExCost");
@@ -198,6 +203,7 @@ internal sealed partial class Battle
             item["instance_id"] = HandId(card);
         }
         var cost = Cost(card);
+        item["rarity"] = int.Parse(card.data["Rarity"]);
         item["cost"] = cost?.debit;
         item["required_power"] = cost?.required;
         item["name"] = card.transform.Find("Front/字体/nameTxt")?.GetComponent<TMP_Text>()?.text;

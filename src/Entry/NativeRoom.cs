@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using Data.Save;
 using kcp2k;
 using Mirror;
 using Mirror.FizzySteam;
@@ -36,12 +37,45 @@ internal sealed class NativeRoom : MonoBehaviour
     internal void Initialize(Witch.Mod.ModConfig config, string directory, bool workshop)
     {
         root = directory;
+        SaveMapDeckChanges(config);
         if (workshop)
             setup = new WorkshopSetup(config.DirectoryName, config.ModVersion,
                 Directory.GetParent(Application.dataPath).FullName, root);
         prepared = setup?.Prepared() ?? true;
         gameObject.AddComponent<CompanionDriver>().StartSession(config, Path.Combine(root, "session"),
             Guid.NewGuid().ToString("N"), false, nativeSeat: new Seat(false, false, nativeHost: true), hostParty: party);
+    }
+
+    private void SaveMapDeckChanges(Witch.Mod.ModConfig config)
+    {
+        // Closing OutDeckUI on the map sends one role to the host. The normal
+        // map checkpoint has usually finished by then. Do not start a second
+        // CollectRoleTables: that would replace the pending save callback.
+        RoleTable? changed = null;
+        config.AddMethodHookBefore(typeof(GameServer), nameof(GameServer.ReceiveRoleTable), context =>
+        {
+            changed = null;
+            var server = (GameServer)context.Target;
+            if (!NetworkServer.activeHost || !server.IsRoleTableSynced || server.isAcceptJoin ||
+                context.Arguments[0] is not RoleTable { IsStarted: true } role ||
+                !party.Slots.Any(slot => slot.Id == role.Id) ||
+                !server.RoleTables.TryGetValue(role.Id, out var previous) ||
+                MapManager.Instance == null || MapManager.Instance.CurrentMode != "Normal" ||
+                UIManager.Instance.GetUI<MapSelectUI>(nameof(MapSelectUI)) == null) return;
+
+            if (!previous.cardList.Select(c => c.InstanceID).SequenceEqual(role.cardList.Select(c => c.InstanceID)) ||
+                !previous.UnCardList.Select(c => c.InstanceID).SequenceEqual(role.UnCardList.Select(c => c.InstanceID)))
+                changed = role;
+        });
+        config.AddMethodHookAfter(typeof(GameServer), nameof(GameServer.ReceiveRoleTable), _ =>
+        {
+            if (changed == null) return;
+            var role = changed;
+            changed = null;
+            if (GameSaveManager.GetNowSave()?.roleTable.TryGetValue(role.Id, out var saved) == true &&
+                ReferenceEquals(saved, role))
+                GameSaveManager.Save();
+        });
     }
 
     private string Channel(int number) => Path.Combine(root, "session", $"ai{number}");

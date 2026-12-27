@@ -72,14 +72,21 @@ internal sealed class Seat(bool companion, bool debugPair, bool nativeHost = fal
             return false;
         }
 
-        // Either window can enter a local tutorial through the game's own main menu.
-        if (ai != 0) kcp.Port = port;
+        var profile = Singleton<GameRuntimeData>.Instance;
+        if (ai != 0)
+        {
+            kcp.Port = port;
+            // Only isolated native guests reach this branch. The game's unlock
+            // command respects DLC, but ShowCareer separately limits first runs.
+            Commands.unlockall();
+            if (profile.playCount == 0) profile.playCount = 1;
+        }
         else if (debugPair) kcp.Port = 7778;
         LoopbackServer.Install(kcp);
         manager.maxConnections = 2;
         var config = Singleton<GameConfigManager>.Instance;
         config.PlayerName = ai != 0 ? AiSlot.DisplayName(null) : companion ? "Companion" : "Host";
-        config.PlayerId = Singleton<GameRuntimeData>.Instance.PlayerId = localId;
+        config.PlayerId = profile.PlayerId = localId;
         Debug.Log($"[WitchCompanion] {config.PlayerName} id={localId}");
         return true;
     }

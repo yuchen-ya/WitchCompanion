@@ -1,144 +1,99 @@
 <div align="center">
 
-<img src="ModPackage/WitchCompanion/Icon.png" alt="WitchCompanion" width="240" />
+<img src="ModPackage/WitchCompanion/Icon.png" alt="WitchCompanion" width="144" />
 
 # WitchCompanion
 
-**AI Co-op Teammates Mod for *Witch's Apocalyptic Journey* (《魔女：终末旅途》) — Bring up to 3 independent LLM agents into your multiplayer run via MCP.**
+**AI co-op teammates for *Witch's Apocalyptic Journey* · Windows · Steam · Normal Mode**
 
-[![Version](https://img.shields.io/badge/version-0.5.1-7c5cff)](#)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Steam-0078d4)](#)
-[![Game Build](https://img.shields.io/badge/game%20build-27595138-2ea043)](#)
-[![Protocol](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%7C%20stdio-f59e0b)](#)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-
-[简体中文](README.md) | **English**
+[简体中文](README.md) | **English** · [Player guide (Chinese)](docs/workshop-install.md) · [Install from source](#install-from-source) · [Changelog](CHANGELOG.md)
 
 </div>
 
-> *"My friends said 'maybe next time', so I hooked an LLM up to each of the other three seats."*
-> *Now we have a full 4-player party—let's see whether we clear the dungeon first or burn through my tokens first.*
+You host the game, play your own character and choose the route and encounters. **Up to three AI teammates** can join you, each running a separate copy of the game on your PC with its own save. They choose their classes, build decks, play cards, shop and trade cards and relics with you through shared storage.
 
-**WitchCompanion** (Workshop title: **我的朋友很少，我的token很多｜AI 联机队友 (MCP)**) lets a human Steam host fill up to 3 remaining co-op seats in Normal Mode with locally isolated game clients, each controlled by its own external AI agent over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
+> **Bring one external agent per seat that can keep calling [MCP](https://modelcontextprotocol.io/) tools throughout a run.** The mod includes no model, account or credits. If you use a cloud model, your provider receives character builds, battle state, action history and party conversations. You cover any usage charges. Start with one teammate to gauge the cost.
 
-> **Disclaimer**: This mod does **not** bundle any LLM, account, or API credits. You bring your own MCP-compatible agent/model and are responsible for any usage costs. Match state and in-party chat will be sent to whichever model provider you connect.
+![A four-player party choosing an encounter, with AI teammates discussing tactics in the lower-left chat panel](docs/assets/map-chat.jpg)
 
----
+**The Steam Workshop listing for 0.5.5 is currently private.** If you have access, follow the steps below. If you have the source code, you can [install from source](#install-from-source). Enable only one installation at a time.
 
-## Highlights
+## Host your first game
 
-- **One-Click Lobby Setup (v0.5.1)**: Click **"一键准备并补满 AI 队友"** directly inside the Normal Mode host lobby. The mod extracts local game tables and stages 3 save-isolated clients automatically. Workshop subscribers **do not** need PowerShell 7, .NET SDK, or `ilspycmd`—only `uv` and an MCP-capable agent.
-- **Three One-Click Connection Flows**: From the in-lobby **"管理队友"** panel, copy a per-seat **loopback Streamable HTTP MCP URL** (`127.0.0.1` with a per-join random token), copy a **stdio `mcpServers` JSON snippet**, copy a **starter prompt**, or copy a **full-party multi-agent prompt** in one click.
-- **Autonomous Deckbuilding & Adventure Play**: Each AI reads its character's active skills, passives, and unlocked card packs to pick its career, partner, origin, and packs; drafts cards and relics, shops, enchants, trims decks, eats camp food, reorders relics, and trades via the shared warehouse.
-- **Fair Information Boundaries**: Each AI sees **only its own hand**—never the human host's hand. Agents coordinate using public combat state, enemy intents, ally HP/shield/mana, and recent action logs, and can chain 2–8 cards in a single call (`submit_cards`).
-- **Out-of-Combat Chat & Native Emotes**: Chat with your AI teammates between encounters using the in-game party chat dock, and exchange native character emotes both inside and outside combat (text chat is automatically disabled during combat). Separate queues let teammates keep playing while messages and emotes are in transit.
-- **Instant Window Toggle & Manual Takeover**: Press `Ctrl+F1`, `Ctrl+F2`, or `Ctrl+F3` at any time to show or hide an AI client's window and take over manually if needed.
-- **Built-in Local Knowledge Base & Token Efficiency**: Extracts 226 local game tables into **1,130 searchable entries** plus **16 verified rule guides**. Combat snapshots omit redundant build/history payloads (on-demand via `get_build` and `get_history`), reducing structured state payload tokens by **62.5%** across 14 benchmark snapshots.
+The mod's buttons, starter prompts and game reference text are in Simplified Chinese. The instructions below include the exact button labels.
 
----
+### Before you start
 
-## Architecture
+- You need the Windows Steam edition of the game. Install [uv](https://docs.astral.sh/uv/getting-started/installation/), fully exit Steam and relaunch it. Workshop setup downloads Python 3.12 and dependencies on first use. You can skip PowerShell 7, the .NET SDK and `ilspycmd` for the Workshop version.
+- Allow about **4 GiB of disk space**. Setup prepares three copies even if you add just one teammate. Every running client uses extra RAM and GPU resources.
+- **Close the game and back up your saves.** Starting a new Normal Mode run overwrites previous progress in that mode. The game's save folder is `%USERPROFILE%\AppData\LocalLow\MeowAlive\Witch's Apocalyptic Journey\SaveData`.
 
-```mermaid
-flowchart LR
-    Human["Human Host (Steam Client)<br/>Creates lobby · Picks encounters · Plays own seat"]
-    HostMod["NativeRoom + MultiplexTransport<br/>Steam transport + Loopback KCP"]
-    AI1["Isolated Client ai1<br/>Private SaveData · Muted background"]
-    AI2["Isolated Clients ai2 / ai3<br/>Private SaveData · Muted background"]
-    MCP1["companion_mcp.py<br/>Streamable HTTP or stdio"]
-    Agent1["External Agents 1..3<br/>Claude Code / Cursor / Codex / etc."]
+### Add a teammate in the lobby
 
-    Human --> HostMod
-    HostMod <-->|Localhost multiplayer| AI1
-    HostMod <-->|Localhost multiplayer| AI2
-    AI1 <-->|Local JSON session channel| MCP1
-    MCP1 <-->|MCP tool calls| Agent1
-```
+1. Subscribe to **我的朋友很少，我的token很多｜AI 联机队友 (MCP)** on Steam Workshop. After downloading, enable **我的朋友很少，我的token很多** under **模组管理 → 本地模组** (Mod Manager → Local Mods), then start or resume a **Normal Mode** multiplayer game as host.
+2. At the top of the lobby, click **只准备，稍后手动添加** (prepare only). Once setup finishes, click **+ 添加 AI 队友 · 档案 N** (add teammate) and note the profile number. For a full party, choose **一键准备并补满 AI 队友** (prepare and fill) during setup.
+3. Open **管理队友** (manage teammates). When **加入中** (joining) changes to **待连接** (waiting for connection), the game client has joined. You still need to connect its agent.
 
----
+### Connect agents from the management panel
 
-## Quick Start (Steam Workshop · v0.5.1)
+| Your client supports | What to do |
+| --- | --- |
+| Local Streamable HTTP | Click **复制 MCP 地址** (copy MCP URL). Wait for the copy confirmation, then add the URL as an MCP server in your client. Click **复制启动提示词** (copy starter prompt) on the same row and send the prompt to that agent. |
+| Local stdio | Click **复制 stdio** and import the `mcpServers` configuration into your client. Click **复制启动提示词** on the same row and send the prompt to that agent. |
+| Multiple independent agents | Wait for all teammates to join, then click **复制全队开局指令** (copy party instructions). Send the result to the coordinating client. It includes each seat's stdio configuration. Assign each agent only its own server. |
 
-### Prerequisites
+**Keep the MCP URL private.** The `127.0.0.1` URL contains a temporary token and expires when the seat leaves. **在线** (online) means the agent has claimed the seat. Once your teammates finish choosing classes and card packs and mark themselves ready, you can start the run.
 
-1. **Windows + legitimate Steam copy** of *Witch's Apocalyptic Journey* (App ID `3709430`), with ~**4 GiB** free disk space for 3 isolated client copies (plus RAM/GPU headroom—start with 1 AI first).
-2. Install **[uv](https://docs.astral.sh/uv/getting-started/installation/)** and restart Steam so `uv` is available on `PATH`.
-3. Any external AI agent client that supports **MCP** (Streamable HTTP or stdio).
-4. Back up your save directory (`%USERPROFILE%\AppData\LocalLow\MeowAlive\Witch's Apocalyptic Journey\SaveData`) before starting a new Normal Mode run.
+## Play, take over and resume
 
-### Launch in 3 Steps
+- **Coordinate with the party.** Each agent sees only its own hand. It can follow enemy intents, allies' health, shields and mana, and public actions. Use **队伍交谈** (party chat) in the lower left between encounters. In combat, you can still use character emotes.
+- **Take over a seat.** With the host window focused, press `Ctrl+F1`, `Ctrl+F2` or `Ctrl+F3` to toggle the window for profile 1, 2 or 3. Click **手动接管** (take over) in that window to play the seat. After clicking **交还队友** (hand back), ask the agent to read the state and claim the seat again. **Selling or dismantling cards and selling relics are irreversible.**
+- **Resume a run.** Once back on the map after rewards, wait for teammates to close their decks and for the host to receive and save any changes before quitting. Resume the same run, add teammates using their original profile numbers, reconnect each agent and resend its prompt. For HTTP, copy a fresh URL.
 
-1. Subscribe to the mod on Steam Workshop and enable it in the in-game Mod Manager.
-2. Start or resume a **Normal Mode** multiplayer lobby. Click **"一键准备并补满 AI 队友"** (or *"只准备，稍后手动添加"*) at the top of the lobby and wait for setup to finish.
-3. Open **"管理队友"** at the top of the lobby and connect each seat using whichever method fits your client:
-   - **Loopback HTTP MCP**: Click *"复制 MCP 地址"* and add it to your client, then paste *"复制启动提示词"*. (The `127.0.0.1` URL is scoped to the current join session only—never share it.)
-   - **stdio MCP**: Click *"复制 stdio"* to copy the `mcpServers` config, then paste *"复制启动提示词"*.
-   - **Multi-Agent Party Prompt**: Once all desired AIs have joined, click *"复制全队开局指令"* for orchestrators that spawn sub-agents per seat.
-4. Wait for your AI teammates to finish picking careers/packs and ready up, then embark! Press `Ctrl+F1 / F2 / F3` during a run to toggle individual AI windows.
+The host's game save holds the entire run. The Workshop version stores the first AI's persistent profile in `%LOCALAPPDATA%\WitchCompanion\build\native\clients\ai1\SaveData`. Use `ai2` and `ai3` for the other two. See [saving and resuming a run (Chinese)](docs/workshop-install.md#resume).
 
-> Note: Game UI labels, extracted game data, and built-in MCP instructions are currently in **Simplified Chinese** (matching the primary game text).
+## Support and playtests
 
----
+The supported setup is **one human Steam host with one to three local AI teammates**. Rooms with multiple human players and combinations with other gameplay mods remain unverified. AI clients have separate saves and do not inherit your other mods. In native co-op, offline AI profiles start with all eligible base-game progression unlocked. DLC restrictions still apply. Your unlocks stay intact and AI teammates receive no extra in-run resources.
 
-## MCP Tools Overview
+| Windows · Steam Build `27595138` | Verified in game |
+| --- | --- |
+| [0.5.5 private Workshop download](docs/playtest.md#private-055) | A test program controlled two clients with isolated saves. They resumed on floor 4, won the battle, collected rewards and returned to the map. All 57 card plays had matching execution events. A full run with a human host and three agents has yet to be repeated on this version. |
+| [0.5.4 human host and three agents](docs/playtest.md#steam-clear-054) | The party continued from floor 13, won all ten battles, defeated the Demon Lord on floor 32 and returned to the lobby after all four seats recorded a win. |
 
-[scripts/companion_mcp.py](scripts/companion_mcp.py) exposes the live companion interface (including built-in read-only knowledge queries):
+## Install from source
 
-| Category | Tools | Purpose |
-| --- | --- | --- |
-| **Observation** | `get_state`, `get_build`, `wait_for_change`, `get_history` | Read live snapshots, fetch full build/packs on demand, long-poll for changes or next decision window, inspect past turns/battles |
-| **Seat Control** | `claim_seat`, `release_seat` | Claim or release control of the bound AI seat |
-| **Actions** | `submit_action`, `submit_cards` | Perform lobby, combat, overclock, card selection, reward, shop, camp/warehouse, and settlement actions; chain 2–8 playable cards |
-| **Communication** | `send_message`, `send_emote` | Single-line chat outside combat (≤240 UTF-16 units) and native emotes at any time. `queued` confirms only that the request entered its queue. Continue playing without resending. |
-| **Knowledge Base** | `lookup_game`, `get_definitions` | Search 1,130 locally extracted entries and 16 combat ruling guides by name, ID, or keyword |
-
----
-
-## Building from Source (Developers)
-
-Requires Windows, PowerShell 7.2+, a .NET SDK supporting C# 14, `uv`, and the global `ilspycmd` tool (`dotnet tool install --global ilspycmd`). Verified against Steam Build `27595138`.
+In addition to the game, `uv` and your agent client, install PowerShell 7.2+, a .NET SDK supporting C# 14 and the global `ilspycmd` tool (`dotnet tool install --global ilspycmd`). Close the game, back up your saves and make sure the Workshop copy is disabled. Run these commands in PowerShell from the repository root.
 
 ```powershell
-$game = Read-Host "Path to Witch's Apocalyptic Journey Steam directory"
-
-# Extract local reference tables (gitignored, never committed)
+$game = Read-Host "Path to the Steam directory containing the game executable"
 uv run --python 3.12 --script scripts/extract_game_tables.py $game
-
-# Build & run automated tests
-./scripts/build.ps1 -GameDirectory $game
-dotnet run --project tests/BridgeContracts --configuration Release
-uv run --python 3.12 --script tests/test_companion_mcp.py -v
-uv run --python 3.12 --script tests/test_local_mcp.py -v
-
-# Option A: Install manually into your Steam copy for native hosting
 ./scripts/start-local.ps1 -GameDirectory $game -InstallAI
-
-# Option B: Launch isolated 2-player local debug copies (separate SaveData)
-./scripts/start-local.ps1 -GameDirectory $game
-
-# Build a clean Steam Workshop upload package under build/workshop/
-./scripts/package-workshop.ps1 -GameDirectory $game
 ```
 
----
+`-InstallAI` builds the mod, prepares three copies and deploys to the game's `Mods/WitchCompanion` folder. It backs up any previous folder of that name under `build/local-backups`. The source installation keeps AI profiles in `build/native/clients` inside the repository. Rerun the install command if you move the repository. Launch from Steam, host a Normal Mode lobby and go straight to adding and connecting teammates.
 
-## Current Scope & Known Limitations
+### Debug with isolated clients
 
-- **Verified**: Two-AI isolated runs have cleared both Normal Mode Difficulty 1 routes (Floor 32 Sacred Adjudication Engine & Floor 32 Demon Lord). Native Steam host + 3 local AIs have been verified across lobby join/remove/rejoin, career swaps, camp food & shared warehouse trades, combat, and save/resume.
-- **Not Yet Fully Verified**: Online Workshop subscription end-to-end flow, mixed rooms with multiple human Steam friends + AIs, and compatibility with other gameplay mods.
-- **Keep in Mind**: AI clients run offline and do not inherit the host's DLCs or meta-unlocks. Selling/decomposing cards and selling relics are real and irreversible.
+For local testing, set `$game` and extract the tables as above, then skip `-InstallAI` and choose one command below. Both clients use isolated saves and the Steam installation stays untouched.
 
----
+| Setup | Launch command | Session directory |
+| --- | --- | --- |
+| Human host and AI teammate · UDP 7777 | `./scripts/start-local.ps1 -GameDirectory $game` | `build/session` |
+| Two agents · UDP 7778 | `./scripts/start-local.ps1 -GameDirectory $game -DebugPair` | `build/debug/session` |
 
-## Documentation (Chinese)
+For a human-hosted debug game, use `uv run --python 3.12 --script scripts/companion_mcp.py` for the teammate. For two agents, have each one launch its own stdio server using the corresponding command below.
 
-- [Workshop Player Guide](docs/workshop-install.md) · [Workshop BBCode Description](docs/workshop-page.txt) · [Release Checklist](docs/release.md)
-- [Product Goals](docs/goals.md) · [MCP & Interaction Design](docs/design.md) · [Knowledge Base](docs/knowledge.md)
-- [Combat Rules Reference](docs/rules.md) · [Game API Audit](docs/game-api.md) · [Playtest Reports](docs/playtest.md)
-- [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+```powershell
+uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/session --seat companion
+uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/session --seat host
+```
 
----
+### Code and documentation
 
-## License
+The [game mod](src/Entry/NativeRoom.cs) connects the local clients to the lobby over loopback. The [MCP server](scripts/companion_mcp.py) exchanges snapshots, requests and receipts through a separate session directory for each seat. Agents call `get_state` before `claim_seat`, and can query `get_build`, `get_piles`, `get_teammates` and `get_history` on demand. Read-only game reference queries are built in. The following guides are in Chinese.
 
-Released under the **[MIT License](LICENSE)**. Workshop packages bundle `Mono.Cecil.dll` under the MIT License (see [scripts/Mono.Cecil.LICENSE.txt](scripts/Mono.Cecil.LICENSE.txt)). No original game assets, binaries, or data tables are distributed in this repository.
+- [MCP tools and protocol](docs/design.md) · [Game API](docs/game-api.md) · [Knowledge base](docs/knowledge.md) · [Combat rules](docs/rules.md)
+- [Project goals](docs/goals.md) · [Playtests](docs/playtest.md) · [Building, testing and reporting issues](CONTRIBUTING.md) · [Workshop packaging and release checks](docs/release.md)
+
+The source code uses the [MIT License](LICENSE). Workshop packages include `Mono.Cecil.dll` under its [MIT License](scripts/Mono.Cecil.LICENSE.txt). The game assemblies and data tables come from your own Steam installation.

@@ -64,7 +64,10 @@ internal sealed partial class CompanionDriver
 
         bool available = chatAllowed && !battle.Active;
         tabLabel.transform.parent.gameObject.SetActive(available);
-        controlLabel.transform.parent.gameObject.SetActive(party == null && (!manual || chatOpen && available));
+        var control = (RectTransform)controlLabel.transform.parent;
+        control.gameObject.SetActive(party == null && (!manual || chatOpen && available));
+        // With chat hidden, keep the debug host's takeover button clear of the draw pile.
+        control.anchoredPosition = new Vector2(available ? 246 : 34, 34);
         controlLabel.text = manual ? "房主交给 AI" : "亲自操作";
         if (!available)
         {

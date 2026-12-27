@@ -1,6 +1,11 @@
+using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Data.Save;
 using Newtonsoft.Json.Linq;
+using TMPro;
+using UnityEngine;
 using Witch.Mod;
 using Witch.UI.Window;
 
@@ -35,10 +40,35 @@ internal sealed class BuildSnapshot
 
     internal static JObject Definition(DataConfig data)
     {
-        var result = new JObject { ["definition_id"] = data.data["Id"].Replace("*", "") };
+        var values = data.data;
+        var result = new JObject { ["definition_id"] = values["Id"].Replace("*", "") };
         if (!string.IsNullOrEmpty(data.InstanceID))
             result["instance_id"] = data.InstanceID;
+        if (data.Type == DataType.Card && CardPlayCost.BlockedReason(values) is { } blocked)
+            result["play_blocked_reason"] = blocked;
         return result;
+    }
+
+    internal static JObject CardFace(Transform root, DataConfig data)
+    {
+        // Read the text rendered by ICard.SetCardMsg. Calling it again runs InitScript.
+        string Label(string path) => root.Find(path).GetComponent<TMP_Text>().text;
+        var item = Definition(data);
+        item["name"] = Label("Front/字体/nameTxt");
+        item["rarity"] = int.Parse(data.data["Rarity"]);
+        string cost = Regex.Replace(Label("Front/cost/cost"), @"<sprite name=""([0-9*])"">", "$1");
+        item["cost"] = int.TryParse(cost, out int number) ? number : cost;
+        if (item["play_blocked_reason"] != null)
+        {
+            item["display_cost"] = item["cost"];
+            item["cost"] = null;
+        }
+        item["effect"] = Label("Front/字体/msgTxt");
+        // LocalizeEx.Description appends both sets of tags to the visible description.
+        string tags = data.Vars.GetValueOrDefault("Tag", data.data.GetValueOrDefault("Tag", "")) +
+            "," + data.Vars.GetValueOrDefault("SpecialTag", "");
+        item["tags"] = new JArray(tags.Replace(" ", "").Split(',', StringSplitOptions.RemoveEmptyEntries).Distinct());
+        return item;
     }
 
     private static JArray Skills(RoleTable role)
@@ -134,8 +164,10 @@ internal sealed class BuildSnapshot
         player["money"] = (int)role.Money;
         player["hp"] = role.San;
         player["max_hp"] = role.MaxSan;
+        player["deck_count"] = role.cardList.Count;
         player["deck_min"] = role.CardBottomCount;
         player["deck_max"] = role.CardTopCount;
+        player["reserve_count"] = role.UnCardList.Count;
         player["reserve_max"] = role.MaxAlCardCount;
     }
 }

@@ -111,6 +111,88 @@ class LocalMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(heartbeat.read_bytes())["client_id"], owner)
         return heartbeat
 
+    async def test_paid_reserve_slot_and_reward_on_one_http_seat(self):
+        self.sync()
+        process = await self.launch()
+        url = await self.read_url(process)
+        async with Client(url, read_timeout_seconds=5) as client:
+            heartbeat = await self.claim(client)
+            owner = json.loads(heartbeat.read_bytes())["client_id"]
+            cards = [dict(instance_id=f"candidate-{i}", definition_id="card_1", name="法杖敲头",
+                          effect="造成5点伤害", rarity=1, cost=1, tags=[]) for i in range(3)]
+            build = dict(deck=[dict(instance_id="keep", definition_id="card_1")],
+                         reserve=[dict(instance_id="spare", definition_id="card_1")])
+            player = dict(deck_count=1, deck_max=1, deck_min=1, money=22, reserve_count=1, reserve_max=1,
+                          current_build=build)
+            seat = dict(session_id=SESSION, run_id="run1", seat="companion", connected=True, in_battle=False,
+                        manual=False, owner=owner, player=player)
+            panel = dict(candidates=cards, reserve_count=1, reserve_max=1, blocked_reason="reserve_full")
+            close = dict(kind="close_deck")
+            remove = dict(kind="decompose_card", instance_id="spare", price=22)
+            choice = dict(kind="choose_reward", instance_id="candidate-1")
+            blockers = [dict(instance_id="keep", zone="deck", move="deck_min", remove="deck_min"),
+                        dict(instance_id="spare", zone="reserve", move="deck_max")]
+
+            def show(phase, decision, actions, **extra):
+                self.publish("companion", dict(seat, phase=phase, decision_id=decision, actions=actions, **extra))
+
+            async def call(tool, **args):
+                result = await client.call_tool(tool, args)
+                self.assertFalse(result.is_error, result.content)
+                return result.structured_content
+
+            async def submit(decision, action):
+                pending = asyncio.create_task(call("submit_action", decision_id=decision, action=action))
+                path = self.root / "command.json"
+                async with asyncio.timeout(2):
+                    while not path.exists():
+                        await asyncio.sleep(0.01)
+                command = json.loads(path.read_bytes())
+                path.unlink()
+                self.assertEqual({key: command[key] for key in action}, action)
+                self.assertEqual(command["client_id"], owner)
+                return pending, dict(request_id=command["request_id"], status="submitted")
+
+            show("card_reward", "full", [dict(kind="open_deck")], card_reward=panel)
+            self.assertEqual((await call("get_state"))["card_reward"], panel)
+            pending, ack = await submit("full", dict(kind="open_deck"))
+            show("deck", "pay", [remove | {"zone": "reserve"}, close], deck_blockers=blockers)
+            self.publish("ack", ack)
+            deck = await pending
+            self.assertEqual(deck["deck_blockers"], blockers)
+            self.assertNotIn("card_reward", deck)
+            stale = await call("submit_action", decision_id="pay", action=remove | {"price": 20})
+            self.assertEqual(stale["status"], "stale")
+            pending, ack = await submit("pay", remove)
+            build["reserve"].clear()
+            player.update(money=0, reserve_count=0)
+            show("deck", "paid", [close])
+            # State is already visible but the matching receipt has not arrived.
+            observed = await call("get_state")
+            self.assertEqual((observed["companion"]["money"], observed["companion"]["reserve_count"]), (0, 0))
+            self.assertFalse(pending.done())
+            self.publish("ack", ack)
+            self.assertEqual((await pending)["status"], "submitted")
+            self.assertEqual((await call("submit_action", decision_id="pay", action=remove))["status"], "stale")
+            self.assertFalse((self.root / "command.json").exists())
+            pending, ack = await submit("paid", close)
+            panel.pop("blocked_reason")
+            panel["reserve_count"] = 0
+            show("card_reward", "take", [choice], card_reward=panel)
+            self.publish("ack", ack)
+            self.assertEqual((await pending)["card_reward"]["candidates"], cards)
+            pending, ack = await submit("take", choice)
+            build["reserve"].append(dict(instance_id="candidate-1", definition_id="card_1"))
+            player["reserve_count"] = 1
+            show("rewards", "done", [dict(kind="finish_rewards")], card_rewards_remaining=0)
+            self.publish("ack", ack)
+            received = await pending
+            self.assertEqual(received["card_rewards_remaining"], 0)
+            self.assertEqual(received["companion"]["money"], 0)
+            self.assertEqual((await call("get_build"))["current_build"], build)
+            self.assertEqual((await call("submit_action", decision_id="take", action=choice))["status"], "stale")
+            self.assertFalse((self.root / "command.json").exists())
+
     async def test_legacy_http_reuses_controller_and_cleans_up_on_disconnect(self):
         self.sync(session=PREVIOUS_SESSION)
         process = await self.launch()

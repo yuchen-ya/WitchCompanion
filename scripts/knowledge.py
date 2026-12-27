@@ -40,10 +40,11 @@ GROUPS = {
 BASE_VALUE = re.compile(
     r'AddDescription\(\s*"(\d+)"\s*,\s*"([^"]+)"\s*,\s*"(-?\d+(?:\.\d+)?)"\s*\)'
 )
-TEXT_FIELDS = (
-    "Title", "Type", "Description", "Description1", "Description2", "BackName",
-    "BackDescription", "Action1", "Action2", "Passive1", "Passive2", "Rarity",
+EFFECT_FIELDS = (
+    "Description", "Description1", "Description2", "BackDescription",
+    "Action1", "Action2", "Passive1", "Passive2",
 )
+TEXT_FIELDS = ("Title", "Type", "BackName", "Rarity") + EFFECT_FIELDS
 NUMERIC_FIELDS = (
     "Expend", "SanMax", "Hp", "Attack", "Defend", "ActionCount", "UpperBound",
     "ReducePerTurn", "ReducePerAttacked", "ReducePerUse",
@@ -102,6 +103,35 @@ def entry_for(kind, key, row):
     return entry
 
 
+def link_terms(index):
+    # Match the longest name first so 使魔化 never implies 魔化. A keyword and
+    # a status can share a name. Some templates use {buff_id} instead of a name.
+    by_text = {}
+    summaries = {}
+    fields = ("id", "kind", "name", "Description", "related_rules")
+    for key, entry in index.items():
+        if entry["kind"] in ("关键词", "状态"):
+            by_text.setdefault(entry["name"], []).append(key)
+            by_text["{" + key + "}"] = [key]
+            summaries[key] = {field: entry[field] for field in fields if field in entry}
+    pattern = re.compile("|".join(re.escape(term) for term in sorted(by_text, key=len, reverse=True)))
+
+    for key, entry in index.items():
+        if entry["kind"] == "规则":
+            continue
+        tags = entry.get("keywords", [])
+        related = {tag: summaries[tag] for tag in tags}
+        texts = [entry[field] for field in EFFECT_FIELDS if field in entry]
+        # A configured keyword may be the only mention of a delayed status.
+        texts.extend(index[tag]["Description"] for tag in tags)
+        for term in pattern.findall(" ".join(texts)):
+            for ref in by_text[term]:
+                related[ref] = summaries[ref]
+        related.pop(key, None)
+        if related:
+            entry["related_terms"] = list(related.values())
+
+
 def build_index():
     index = {}
     for kind, tables in GROUPS.items():
@@ -131,6 +161,7 @@ def build_index():
         for entry in index.values():
             if entry["id"] in linked_ids or (entry["kind"] in ("关键词", "状态") and entry["name"] in title):
                 entry.setdefault("related_rules", []).append(key)
+    link_terms(index)
     return index
 
 
@@ -174,7 +205,7 @@ def snapshot_ids(value):
             yield from snapshot_ids(child)
     elif isinstance(value, dict):
         for key, child in value.items():
-            if key == "definition_id":
+            if key == "definition_id" or (key == "effect_id" and child != "unknown"):
                 yield child
             else:
                 yield from snapshot_ids(child)

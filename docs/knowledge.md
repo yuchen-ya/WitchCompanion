@@ -12,6 +12,7 @@ AI 需要同时知道“这张牌通常做什么”和“我手上的这张现�
 python scripts/knowledge.py 赛琳妮
 python scripts/knowledge.py 统合之约
 python scripts/knowledge.py 检定
+python scripts/knowledge.py --ids card_7 timekeeper_12 Crowdfundingcard_74
 python scripts/knowledge.py --ids career_1 career_14 careercard_19 onlinecard_2 enemy_10001 buff_toxin
 python scripts/knowledge.py --state docs/example-state.json
 ```
@@ -34,20 +35,32 @@ uv run --python 3.12 --script scripts/knowledge_mcp.py
 | 工具 | 参数示例 | 用法 |
 | --- | --- | --- |
 | `lookup_game` | `{"query":"检定","offset":0}` | 查名称、ID、关键词或判定。返回 `total` 与 `results`。 |
-| `get_definitions` | `{"ids":["career_14","careercard_19","buff_toxin"]}` | 一次查多项。按结果中的 `skills`、`keywords`、`related_rules` 等引用继续查。 |
+| `get_definitions` | `{"ids":["card_7","timekeeper_12","Crowdfundingcard_74"]}` | 一次查多项。在 `related_terms` 读关键词和状态说明，按 `related_rules` 继续查判定。 |
 
 服务启用时在内存构建索引，无需外部向量库或模型密钥。只读本项目内的资料，工具不接收文件路径，也没有游戏操作权限。原版资料或规则更新后重启服务。实时服务 `companion_mcp.py` 已提供同名查询工具，使用它时无需重复启动知识库服务。
 
+### 出牌前核对代价和结算时机
+
+`lookup_game` 和 `get_definitions` 在完整定义中按需提供 `related_terms`，常规快照省略该列表。先看实例的当前费用、效果和标签，再按定义编号查说明。上面的批量查询可一次核对三张牌。
+
+| 定义 | 需要核对的效果 |
+| --- | --- |
+| 魔能之心 `card_7` | 基础费为 2。魔化 `buff_eclipse` 降低魔能消耗，回合结束时还会两次失去 9999 点生命，可能致死。 |
+| 封装 `timekeeper_12` | 核对凝滞、焚毁和时之笼 `buff_timelock`。时之笼在回合结束时结算并清空已储存的效果。 |
+| 无瑕水晶花 `Crowdfundingcard_74` | 重生 `buff_rebirth` 至少 30 层才能触发复活。飞升 `keyword_Ascension` 的加强持续本次冒险，每次打出会让这张牌提供的重生层数增加 1。 |
+
+可用 `uv run --python 3.12 --script tests/test_knowledge.py -v` 在本地原版表上验证只读 stdio 查询，无需启动游戏。
+
 ## 覆盖范围
 
-本机 Steam Build `27595138`，本次导出共 **1,130 条**。数量按定义统计，含形态、特殊条目与可能未解锁的内容。
+本机 Steam Build `27595138`，当前索引共 **1,132 条**，含 1,114 条游戏定义和 18 篇规则与联机约定。数量按定义统计，含形态、特殊条目与可能未解锁的内容。
 
 | 主题 | 已收录 | 需要从本局补充 |
 | --- | --- | --- |
 | 角色 | 23 条职业记录、32 个职业技能。含主动、被动、技能引用和描述 | 角色身份与形态、可见资源、本席技能和冷却 |
 | 构筑 | 22 个卡包、355 张卡、175 件遗物、101 项祝福、61 项火漆 | 启用卡包、实际初选、牌组和备选区、当前装备、火漆和临时修改 |
 | 战场 | 56 种敌人、66 种敌人行动、152 项状态、6 条伙伴记录和 4 种伙伴行动 | 存活实例、生命、护盾、层数、目标、可见意图及判定结果 |
-| 模式与判定 | 21 项难度、9 项命运、31 个关键词、[16 个判定专题](rules.md) | 本局生效的词条、判定输入、触发顺序和实际结算 |
+| 模式与判定 | 21 项难度、9 项命运、31 个关键词、[17 篇判定笔记与 1 篇联机约定](rules.md) | 本局生效的词条、判定输入、触发顺序和实际结算 |
 
 ### 一局中怎么用
 
@@ -55,12 +68,13 @@ uv run --python 3.12 --script scripts/knowledge_mcp.py
 2. **战斗时按实例判断。** `definition_id` 表示哪类牌，`instance_id` 区分手上两张同名牌。示例中两张法杖敲头共用 `card_1`，基础伤害参数是 5。`a2` 的实际牌面为 0 费、7 点伤害。AI 提交的是 `a2`，不能拿 `card_1` 当作出牌对象。最终伤害还要看目标、状态和结算。
 3. **看具体怪物。** `enemy_10001` 的 `Hp` 是 40，示例里 `m1` 的 `hp` 只有 6，身上有 2 层 `buff_toxin`。`action_pool` 说明可能的行动，只有 `visible_intents` 能说明目前显示的意图。缺失的意图保持未知，不能从行动池猜一个填入。
 4. **遇到判定再查细节。** 查“检定”时，关键词文本写严格大于，通用 `DiceCheck` 在相等时也通过，直接掷骰的具体卡牌可能另有规则。查“唤神”还要看上一次出牌，查“万法”要看当前回合的素材序列。规则笔记列出原版方法与已知差异，特殊组合仍须实测。
-5. **战后继续更新。** 买入、替换或选奖励后，核对回执里的本席 `current_build`。开局快照可用 `get_build` 回查。换局或重连时核对当前房间和本席构筑。
+5. **战后继续更新。** 买入、替换或选奖励后，用 `get_build` 核对本席 `current_build` 中的实例和区域。开局配置见同一返回中的 `starting_build`。换局或重连时核对当前房间和本席构筑。
 
 ## 读懂数据边界
 
 - `Description`、`BackDescription` 等字段是中文模板。`base_values` 只读取原版初始化脚本中同一序号只有一次赋值的常量 `AddDescription` 参数，不执行脚本。`{0}`、`{stack}` 等占位符可能依赖战斗属性。缺值和空白费用都不等于 0。`Expend` 是表中基础费，实际可支付性与扣费见[规则](rules.md)。
-- `skills` 指向职业技能。`keywords` 对应卡牌配置的标签，文本内提到的额外关键词可另查。`pack` 和 `cards` 仅表示配置归属，卡包解锁、是否启用、商店和奖励出现条件要看本局。`action_pool` 是原版行动表引用。
+- `keywords` 对应卡牌配置的标签。`related_terms` 汇总这些标签及效果文本、标签说明中提及的关键词和状态，按 ID 去重。文本优先匹配较长的名称，也识别 `{buff_oniblood}` 这样的原版引用。同名的关键词和状态分别保留。提及某个状态可能只是在检查条件，不能据此认定它已生效。仅写在脚本中的联动可能查不到，实际结果以对局为准。
+- `skills` 指向职业技能。`pack` 和 `cards` 仅表示配置归属，卡包解锁、是否启用、商店和奖励出现条件要看本局。`action_pool` 是原版行动表引用。
 - 静态笔记覆盖常见判定，尚未穷举每张卡的脚本和 Mod 组合。新对象查不到时保留可见名称、即时描述和原 ID，报告缺项。对局中以实际可见状态和已观察到的结算为准。
 
 ## 从本机原版重建

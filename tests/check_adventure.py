@@ -78,6 +78,14 @@ def check_battle(path, adventure, number, seat):
             if not event.get("card_id") or not event.get("definition_id"):
                 raise ValueError(f"seq={seq} burned card has no identity")
             counts["burned"] += 1
+        elif kind == "health_interrupted":
+            if event.get("reason") not in ("health_critical", "resurrecting"):
+                raise ValueError(f"seq={seq} invalid health interruption")
+        elif kind in ("damage", "hit_display"):
+            if type(event.get("amount")) is not int or event["amount"] <= 0 or not event.get("target_id"):
+                raise ValueError(f"seq={seq} missing hit amount or target")
+            if kind == "hit_display" and event.get("effect_id") != "unknown":
+                raise ValueError(f"seq={seq} replay does not identify a triggering effect")
         elif kind not in ("visible_change", "overclock"):
             raise ValueError(f"seq={seq} unknown event {kind!r}")
     missing = submitted.keys() - observed

@@ -8,6 +8,8 @@ namespace WitchCompanion
     internal sealed partial class CompanionDriver
     {
         internal void PressControlButton() => ToggleControl();
+        private Func<bool, JObject?>? pendingInspection;
+        private JObject Inspect(JObject command) => Receipt((string?)command["request_id"], "ok");
         internal Battle Fight => battle;
         internal bool ChatVisible => chatOpen && chatAllowed;
         internal string Draft { get => draft; set => draft = value; }
@@ -79,6 +81,8 @@ namespace WitchCompanion
         internal bool Active => Fighting || Waiting;
         internal static int StartCount = 1;
         internal int Generation => StartCount;
+        internal static int Interruptions;
+        internal int HealthInterruption => Interruptions;
         internal string? Result { get; set; }
         internal bool FinalEncounter { get; set; }
         internal JArray? Previous { get; set; }

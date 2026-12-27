@@ -145,11 +145,18 @@ def create_server(directory, seat="companion", *, bridge=None):
         lifespan=lifespan,
         instructions=(
             f"{role}先 get_state，再 claim_seat。换局重新了解本席构筑和队伍约定。"
-            "只看本席手牌，队友只提供协作所需状态。战斗中按需用 get_build 查看本席完整构筑和卡包。"
+            "只看本席手牌。用 get_build 核对本席完整构筑和卡包，get_teammates 查可打开的队友公开面板。"
+            "普通战斗浏览用 get_piles，抽牌堆不代表抽取顺序。技能弹窗只按 selection_cards 和 choose_cards 的实例选择。"
             "recent_events 仅列战斗中最近 6 条，复盘或核对更早回执用 get_history。"
+            "snapshot_status=unavailable 表示暂缺快照，停止写操作，只读等待恢复，不要据此重领席位。"
+            "连出前核对手牌的鬼牌标记和自伤代价，倒下或复活后按新状态重做决定。"
             "seat 指定本席角色。只从自己的 actions 选择操作，按当前实例费用、可见目标和近期记录判断。"
             "手牌、技能的实时 effect、cost、required_power 和敌人 visible_intents 优先于 definitions 静态模板。"
+            "陌生状态、特殊费用、延迟结算与联动先用 lookup_game 或 get_definitions 查 related_terms 和 related_rules，再行动。"
+            "按 targets 中的实例对照本席、allies 和 enemies 的 relation、身份与状态，禁止默认取首项。攻击指向敌人，增益、解控和消耗负面按实际效果选人。"
             "手牌 required_power 是出牌门槛，cost 仅指正常出牌预计扣费，两者可能不同。重抽后用 card_id 追踪同一张牌，只能用当前 instance_id 出牌。"
+            "play_blocked_reason=skill_only 表示该职业技能不能作为普通手牌打出。cost 为空，display_cost 仅保留原版卡面显示值。"
+            "仍可按实际选项领取、购买或整理这类牌。选牌、购买和组牌时优先选择能打出的牌，别把这类牌当免费手牌。"
             "超频协议的 overclock 是魔能不足时单独发起的一次原版尝试，不会打出该牌。"
             "每件协议给 1 点魔能并造成本回合已有超频次数 overclock_count 加一的平方伤害，可能致死。"
             "多件时分别计数 overclock_counts。power_gain 和 base_hp_cost 为合计基础值，实际变化看 overclock 事件。"
@@ -164,11 +171,17 @@ def create_server(directory, seat="companion", *, bridge=None):
             "逐包考虑能否提供稳定触发、放大优势或补短板，比较替代包和无关掉落。资料不足时用 get_definitions 查职业被动、卡包及其 cards 和 relics 中的关键项。"
             "基础包固定，至少保留 preparation.pack_min 个包（含基础包）。按目标组合先开启缺的包再关闭多余的包。"
             "只提交当前 slot=pack 候选。达到下限仍能先开再换。每步检查 selected，核对完整配置后再 ready。"
-            "出发后看 enabled_packs。卡包影响候选池，不保证掉落，包内物品不能当作已经拥有。"
-            "续档按 current_build 重建计划。每次拿牌、选遗物、购物或删牌都对照现有牌、装备和最近战况，判断下一场能否触发、能补什么、会挤掉什么。"
-            "比较收益与抽牌、魔能、金币和槽位成本。无合适奖励且允许时可跳过。核心迟迟不来、打不动或活不下来就根据实物调整方向。"
-            "删牌前检查删后能否启动、周转和防守，保留不可替代的牌。不确定时优先换到备选试用，别为精简而删。"
-            "装备检查 destination 与 current_build，满槽时在营地先卸后装。"
+            "出发后用 get_build 看 enabled_packs，卡包影响候选池，不保证掉落。续档或重连用 get_build 和 get_history 重建计划。"
+            "每次拿牌、选遗物、铭刻、进出商店和整备时，按实际触发、抽牌、费用、防守、金币与容量复评。保留低阶联动，主动替换低收益过渡牌，给下组留位。"
+            "奖励有合法办法就实际领牌。rewards 中先逐组打开 reward_type=Card，不能用 finish_rewards 绕过。等翻面结束，比较 card_reward.candidates 的实际牌面。"
+            "先选定想要的实例，再对照 get_build、deck_count、deck_min、deck_max、reserve_count、reserve_max 和 money 决定如何腾位。"
+            "满位用 open_deck，有用备选可 move_card 到主牌，否则按当前报价 decompose_card 淘汰冗余备选。删主牌不会腾出备选格。"
+            "每步检查实例、容量和余额，close_deck 后核实仍是原组且有空位，再按新 actions 的实例 choose_reward。"
+            "用 get_build 确认新实例入组，核对金币和 card_rewards_remaining。仅 submitted 不代表已领到。"
+            "stale 先确认上步是否生效，按新状态重判，未变化就停止重复提交。禁止照抄旧请求或重复扣款。"
+            "满位、暂时没候选、过期或精简牌组都不能直接跳过。确实无解时按 deck_blockers 报告限制和选项，保持可接管，只有房主当局明确授权例外才可 skip_reward。"
+            "领完及时 finish_rewards，地图有 map_ready 就主动准备，房主铺路线时等待。"
+            "装备检查 destination 与 get_build，满槽时在营地先卸后装。铭刻 preview_only 只打开选牌，选后核对同一实例的 seal 与实付。"
             "整备厅先检查 eat_food，优先复活、提高生命上限、补满生命，满血也要看 max_hp_gain。每吃一份重新核对。"
             "离开前检查私人仓库可带入的牌和遗物，按触发先后调整已装备遗物顺序。共享仓库可与队友交换牌和遗物，先沟通需求，勿抢队友预留物品。"
             "整备、进店和离店前审视主牌、备选、铭刻、最低张数和剩余容量。结合构筑联动、抽牌效率与金钱用途自行决定取舍。"
@@ -206,17 +219,31 @@ def create_server(directory, seat="companion", *, bridge=None):
         return bridge.get_build()
 
     @server.tool()
+    async def get_piles() -> dict[str, object]:
+        """领席后只读本席战斗中允许浏览的抽牌堆 draw 与已用牌 used。抽牌顺序隐藏。
+        不打开界面、不选牌、不消耗决策。不可浏览时为 unavailable。技能选牌看 get_state。"""
+        return await bridge.inspect_game("get_piles")
+
+    @server.tool()
+    async def get_teammates() -> dict[str, object]:
+        """领席后从本席可打开的队友状态面板按需读取公开属性、装备、祝福与说明。不可查看时为 unavailable。"""
+        return await bridge.inspect_game("get_teammates")
+
+    @server.tool()
     async def wait_for_change(
         after_revision: int, timeout_seconds: Annotated[float, Field(ge=0, le=60)] = 20,
         until_decision: bool = False,
     ) -> dict[str, object]:
         """默认等局势、窗口或消息变化。until_decision=true 可跳过中间状态，直到本席可操作、
-        收到新消息、对方表情、重开请求或席位连接变化。超时仍返回最新快照，标记 timed_out。"""
+        收到新消息、对方表情、重开请求或席位连接变化。暂时读不到快照时继续等，超时标记 timed_out。
+        snapshot_status=unavailable 时不要重领或重发，等待新状态。"""
         return await bridge.wait(after_revision, timeout_seconds, until_decision)
 
     @server.tool()
     async def get_history(round: int | None = None, battle_number: Annotated[int, Field(ge=1)] | None = None) -> dict[str, object]:
         """默认按接收顺序回看本场，可筛选回合。传入本局旧 battle_number 时按席位分组回看已结束战斗。
+        damage 的 amount 包含护盾伤害，hit_display 为远端显示值，同一命中不可累加。
+        source_id 为来源单位，effect_id 为原版提供的效果，unknown 不推测。生命差不能直接归因。
         elapsed_ms 来自各自客户端。missing_seats 标记缺失的归档。"""
         return bridge.get_history(round, battle_number)
 
@@ -247,7 +274,8 @@ def create_server(directory, seat="companion", *, bridge=None):
     ) -> dict[str, object]:
         """按给定顺序连出本席当前 play_card 候选。每项仅填 instance_id，有 targets 时必填 target_id。
         先校验整串，再逐张复核。二次选择、回合或费用变化、指定目标失效、回执不明时停止。
-        submitted_count 是确认提交的张数，receipts 按顺序列出请求。partial 表示只提交了部分。
+        submitted_count 是确认提交的张数，observed_count 是已观察到生效的张数。逐张查看 receipts。
+        partial 时先核对 effect_status 和选择弹窗，倒下、复活或失去行动权会中止连出。不要重发。
         最后一张提交后默认最多等 2 秒取得下一次可用状态。wait_ms=0 立即回执，等待不改变提交结果。
         不换目标、不撤销、不重试。单张牌或其他操作用 submit_action。"""
         return await bridge.submit_cards(decision_id, [c.model_dump(exclude_none=True) for c in cards], wait_ms)
@@ -257,6 +285,7 @@ def create_server(directory, seat="companion", *, bridge=None):
         """从 actions 选择一个 kind。configure_build 按 slot 辨认战备、本源或卡包。
         pack 的 enable 表示操作后是否启用。move_card 的 destination 表示移动后的区域。
         configure_build 和 move_card 都只提交 kind 和该项的 instance_id。
+        choose_reward 用当前可点击的 instance_id。备选满先 open_deck 整理，再 close_deck 回原组复核。
         购买、刷新、choose_enchant_card 和标有价格的确认须带提供的 price。
         平时整备 decompose_card 扣钱删牌，商店 sell_card 卖牌，sell_relic 出售本席遗物。
         以上三项均提交 kind、instance_id 和候选给出的 price，0 也必填，不要填写 expected_gain。
@@ -272,9 +301,10 @@ def create_server(directory, seat="companion", *, bridge=None):
         reorder_relics 的 instance_ids 是当前装备顺序，提交完整的新顺序，不得增删或重复。
         open_warehouse 打开共享仓库，warehouse_cards、warehouse_relics 切换本席页，close_warehouse 关闭。
         share_card、share_relic 交入，take_shared_card、take_shared_relic 取出，均按 instance_id 操作。
-        warehouse 显示共享库存和本席剩余次数。取物可能被抢先，提交后核对 current_build 和同步结果。
-        顶层 wait_ms 限制提交后等下一次可用状态的毫秒数，0 立即回执。默认出牌、技能、选牌、
-        超频最多等 2 秒，其他动作不等。decision_ready 为真可直接沿用结果中的新候选。"""
+        warehouse 显示共享库存和本席剩余次数。取物可能被抢先，提交后用 get_build 核对同步结果。
+        出牌 effect_status=observed 表示已观察到执行，unknown 时先查历史，勿重发。过期时 previous_phase 表示原阶段。
+        顶层 wait_ms 限制提交后等下一次可用状态的毫秒数，0 立即回执。默认领牌最多等 3 秒，
+        出牌、技能、选牌、超频、开关牌组、移动、分解和铭刻选牌最多等 2 秒。decision_ready 为真可沿用新候选。"""
         return await bridge.request(**action.model_dump(exclude_none=True), decision_id=decision_id, wait_ms=wait_ms)
 
     return server

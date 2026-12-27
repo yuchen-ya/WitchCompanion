@@ -45,7 +45,15 @@ RuntimeGameplayAutomationService.GetLegalActions()
 
 **验证边界**　离线调用本机 Mirror 的真实回调，先注册一条模拟 Steam 连接，再追加两条模拟 KCP 连接。两种传输共用底层编号 7 时仍分派到不同连接，断开一个 AI 后另外两条连接仍能收消息。该检查没有登录 Steam 或传送网络数据。`tests/BridgeContracts` 验证多人名单、满席和连接中限制、三个 MCP 控制租约、发言归属与房主只读。准备脚本逐份回读 AI 的 `Globals.SavePath`。
 
-**实机范围**　0.3.1 已用一个 Steam 房主和三个本机 AI 完成入房、整备、战斗、失败结算和重新组队。0.3.1 大厅修复版还验证了一次四席续档回到第 2 层地图，以及移除已准备 AI 后用同档案重新加入并准备。2 真人 + 2 AI、3 真人 + 1 AI 和 4 真人无 AI 仍待实测。0.5.1 是本轮工坊私测版。见[发布检查](release.md)。
+**实机范围**　0.3.1 已用一个 Steam 房主和三个本机 AI 完成入房、整备、战斗、失败结算和重新组队。0.3.1 大厅修复版还验证了一次四席续档回到第 2 层地图，以及移除已准备 AI 后用同档案重新加入并准备。2 真人 + 2 AI、3 真人 + 1 AI 和 4 真人无 AI 仍待实测。0.5.3 开局、0.5.4 续档的真人房主和三名 AI 已[通关](playtest.md#steam-clear-054)。0.5.5 完成[订阅包隔离复测](playtest.md#private-055)。
+
+**离线 AI 的局外进度**　从 0.5.3 起，原生联机 AI 在主菜单完成离线和独立存档校验后、连接房主前调用原版 `Commands.unlockall()`。原版按 `LockedIds` 遍历，只解锁 `Dlc.IsBlocked` 未拦截的项目。`GameEntryUI.ShowCareer` 还会在 `playCount=0` 时仅列首个职业，因此只将零局 AI 的计数置为 1。沿用游戏的存档时机，不替换档案，不添加局内物品或金币。真人房主和调试双端不执行这段初始化。
+
+**地图整备保存**　原版 `OutDeckUI.OnDisable` 在地图上发送 `CmdSyncRoleTable`。0.5.4 在房主端 `GameServer.ReceiveRoleTable` 前后检查本房 AI 的主牌和备选实例序列。已有全队同步完成、普通地图打开且原版已将变化写入当前冒险档内存时，调用 `GameSaveManager.Save()`。避免再次调用 `GameServer.SaveGame()` 重置全员收集计数与回调。准备按钮只通知队伍就绪。
+
+**卡面费用**　`ICard` 可将空费用显示为 0，`CommonCardItem` 的正常出牌检查要求 `Expend` 可解析为整数。0.5.4 将缺少数字费用的消耗技能牌标为 `play_blocked_reason=skill_only`。在奖励和商店中保留 `display_cost`，实际 `cost` 为空。正常零费牌、技能按钮、购买和领取资格保持原有规则。
+
+**战斗与过渡阶段**　0.5.5 将生命耗尽、复活和行动权变化纳入连出检查。超时回执按同席同战的提交与生效事件核对。`damage`、`hit_display` 和相邻快照差值分开记录，避免同一命中重复计数。追加奖励、切图和逐字对话期间按原版界面状态限制操作。金币奖励的 `expected_gain` 是本席预计到账，最终以余额为准。详见[接入协议](design.md)。
 
 **已知限制**　Steam 大厅成员数可能与实际空位不一致。AI 离线运行，不共享真人 DLC、解锁或其他 Mod。原版 `CheckMustSameMods` 会对启用的模组列表差异弹窗，必要时显示 AI 窗口查看。原生房主向各 AI 席位发布战况时省略手牌和私有操作候选。MCP 也只提供本席手牌和选牌候选。
 
@@ -64,6 +72,8 @@ RuntimeGameplayAutomationService.GetLegalActions()
 | 手牌与目标 | 只读 `canUse`、启用状态、费用、标签、`hasUse`、`CanSelf`、`CanEnemy` 及单位可选性。实际提交定向牌才写入 `hitEnemy` 和脚本目标，调用一次 `TrueUse()`。 |
 | 技能 | 按本席 `SkillItem`、`SkillTime`、魔能、人气及已核对的脚本条件筛选。定向技能按目标写入 `hitEnemy`。职业特例仍需逐项验证。 |
 | 二次选择 | `FightUI.InIEn` 期间核对 `SelectType`、`SelectedCard`、`SpecialCount` 和确认按钮。只对 `DeckUI.CreateDeckMenuForSelect` 创建的牌堆窗口公开选项，按 ID 重排。选择未完成时不提交普通出牌和结束回合。 |
+| 普通牌堆 | `FightUI.CreateDeckMenu` 和 `CreateUsedCardList` 分别来自左下抽牌按钮与已用牌按钮。按需核对当前窗口、按钮和 `UIUtil.CheckClickable`，从 `FightCardManager` 读取相应列表。`DrawCard` 从末端取牌，抽牌堆必须先按实例编号重排。已用牌沿用展示顺序。查询不打开 `DeckUI`，避免执行 `DisplayCard` 初始化和关闭回调。 |
+| 队友状态 | `TopStatusItem.OpenBack` 使用 `QueryStatus` 请求目标的 `StatusUIData`。本地顶栏的角色表不完整。只查询实际能点的队友状态按钮，异步返回后复核会话、控制权、战斗场次和可见性。只取状态页可见的生命、金币、四项属性及上限、职业、装备、祝福和战斗状态。 |
 | 动作结果 | 将本机 `ActionAfter` 与此次用牌及可见效果关联。`FightUI.NowAnimation` 和 `animationQueue` 只能辅助判断本地演出。验证联机结果还需核对房主画面。 |
 | 回合结束 | `FightUI.turnButton` 的有效点击对应本地提交。房主在 `FightManager.CmdAnnounceDone` 按玩家实例去重，收齐后广播 `EndPlayerturn`。用等待提示和阶段变化区分个人提交与全队推进。 |
 | 非战斗聊天 | 使用独立的本机消息与房主窗口。自 `ReadyToInit` 进入等待即禁止文字。胜利时 `fightType` 会先变为 `None`，还要等到奖励箱出现或战斗界面关闭。 |
@@ -79,7 +89,7 @@ RuntimeGameplayAutomationService.GetLegalActions()
 
 操作后重新采集本席状态，先发布快照，再写对应请求的回执。技能脚本返回的同一帧可能还没有选牌窗口，此时清掉旧候选并尽快复查。`DeckUI.CreateDeckMenuForSelect` 刚执行时，允许提前完成的按钮可能尚未就绪。下一帧再读取 `min`、`max` 和 `early_finish`，避免把可选 0 至 1 张误报为必选 1 张。
 
-收到回执时，联机伤害可能还在同步。验证最终结果要结合 `observed`、房主端的 `visible_change` 和最新数值。参见[回执与等待参数](design.md#减少重复读取)和[延迟实测](playtest.md#latency)。
+收到回执时，联机伤害可能还在同步。验证最终结果要结合 `observed`、房主端的 `visible_change` 和最新数值。参见[回执与等待参数](design.md#减少重复读取)和[延迟实测](playtest-history.md#latency)。
 
 ## 本席手牌和公开出手时机
 
@@ -98,6 +108,8 @@ RuntimeGameplayAutomationService.GetLegalActions()
 | 需求 | 静态核对结果 |
 | --- | --- |
 | 房主决定遭遇 | 普通联机下 `MapManager.SelectMapOnServer` 限制非房主选择。`MapSelectUI.TryContinue` 中的准备流程需要按席位验证。战斗目标选择走单独的牌和技能路径。 |
+| 奖励入口 | `BattleRewardsUI.RandomSetCard` 和 `RandomAddBless` 都将 `RewardType` 设为 `Bless`。按 `cardIcon` 区分入口，`CardCount` 在进入三选一时递减。原版结束时会把未开组折为金币，因此剩余组数非零时不提供 `finish_rewards`。 |
+| 三选一 | `CardChoiceItem.FadeIn` 在翻转结束前设置 `canClick`。等牌面转正、效果文字可见后再读现成文本，避免重新执行 `DataUpdate` 的 `InitScript`。实测 `Front/Icons` 缺失时原版回调未恢复 `ObjectGroup` 的碰撞器，但 `Trigger` 子节点的 `Image` 仍由 `GraphicRaycaster` 命中。按实际 `Button` 的启用与交互状态及备选容量绑定入口。`CardChoiceUI.Select` 将同一 `DataConfig` 加入 `UnCardList` 后延迟关闭。 |
 | 初始与当前构筑 | `GameRuntimeData.UseCardPack`、`CardPackCheck` 对应本局卡包及筛选。`SlotMachineManager.BuildInitialLoadout` 存在随机与固定来源。开局生成完成后分席记录 `RoleTable.Career`、`cardList`、`UnCardList`、`relicList`、`WithoutArmedRelicList` 和 `blessingConfigs`。职业表无法单独还原本局套牌。 |
 | 购物 | `MapManager.RpcLoadMap` 后本地 `ShopUI.SetShopItems` 设置商品。`ShopItem.TryBuy` 检查金钱和备选区等条件，`ShopUI.Flushed` 涉及刷新花费。按队友本机商品和 `RoleTable.Money` 操作，不能用房主画面的商品次序代选。 |
 | 出售卡牌 | 只列本席活动商店的 `SellItem`。查询不调用会写 `ifEquipped` 的 `CanSell`。按当前 `cardList`、`UnCardList` 核对实例及所在区，排除永恒牌、Slot 模式诅咒和会使主牌少于 `CardBottomCount` 的出售。原版 `TrySell` 在移除失败时仍可能入账，提交前必须重新核对，成交后检查该实例已离开两个区。 |

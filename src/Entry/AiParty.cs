@@ -65,6 +65,10 @@ internal sealed class AiParty
         player.Remove("pending_cards");
         host.Remove("selection");
         host.Remove("selection_cards");
+        host.Remove("card_reward");
+        host.Remove("card_rewards_remaining");
+        host.Remove("deck_blockers");
+        host.Remove("enchantment");
         host.Remove("actions");
         host.Remove("decision_id");
         host.Remove("emotes");

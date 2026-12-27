@@ -1,0 +1,50 @@
+using System;
+using System.Collections.Generic;
+using Newtonsoft.Json.Linq;
+
+namespace WitchCompanion;
+
+internal sealed class AdventureTransitions
+{
+    private bool eventSubmitted;
+    private bool returningToMap;
+
+    internal void SubmitEvent() => eventSubmitted = true;
+
+    internal void TryChange(bool fromRewards)
+    {
+        // TryChange follows a personal event only once the team has finished.
+        returningToMap = fromRewards || eventSubmitted;
+        eventSubmitted = false;
+    }
+
+    internal void Clear() => eventSubmitted = returningToMap = false;
+
+    internal bool CanPrepare(JObject state, bool readyMark)
+    {
+        if (eventSubmitted || returningToMap || readyMark) state["waiting_for_team"] = true;
+        return !returningToMap;
+    }
+
+    // ShowItemShowUI enqueues immediately, then creates the popup in Update.
+    // An already visible popup must still be acknowledged to drain the queue.
+    internal static bool WaitingForItem(JObject state, Dictionary<string, Queue<string>> queues)
+    {
+        if (!queues.TryGetValue("ItemShowUI", out var queue) || queue.Count == 0) return false;
+        state["phase"] = "item";
+        state["animating"] = true;
+        return true;
+    }
+
+    internal static bool DialogueReady(JObject state, bool typing, float now, float ignoreUntil)
+    {
+        if (!typing && now >= ignoreUntil) return true;
+        state["animating"] = true;
+        return false;
+    }
+
+    // Both sales and SetMoney credit the base amount through RoleTable.Money.
+    // Lucky affects the quoted amount only.
+    internal static long ExpectedGain(int amount, int multiplier, int balance) =>
+        Math.Min(int.MaxValue - 1 - balance, (long)amount * multiplier / 100);
+}
