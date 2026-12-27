@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="ModPackage/WitchCompanion/Icon.png" alt="WitchCompanion" width="144" />
+<a href="docs/assets/steam-cover.jpg"><img src="docs/assets/steam-cover.jpg" alt="Workshop cover with a red-hatted witch reading" width="180" /></a>
 
 # WitchCompanion
 
@@ -14,7 +14,17 @@ You host the game, play your own character and choose the route and encounters. 
 
 > **Bring one external agent per seat that can keep calling [MCP](https://modelcontextprotocol.io/) tools throughout a run.** The mod includes no model, account or credits. If you use a cloud model, your provider receives character builds, battle state, action history and party conversations. You cover any usage charges. Start with one teammate to gauge the cost.
 
-![A four-player party choosing an encounter, with AI teammates discussing tactics in the lower-left chat panel](docs/assets/map-chat.jpg)
+<p align="center">
+  <a href="docs/assets/01-lobby.gif"><img src="docs/assets/01-lobby.gif" alt="Adding AI teammates in the lobby" width="32%" /></a>
+  <a href="docs/assets/02-deal.gif"><img src="docs/assets/02-deal.gif" alt="Drawing the opening hand" width="32%" /></a>
+  <a href="docs/assets/03-combo.gif"><img src="docs/assets/03-combo.gif" alt="Playing a sequence of cards" width="32%" /></a>
+  <br />
+  <a href="docs/assets/04-attack.gif"><img src="docs/assets/04-attack.gif" alt="Attacking in battle" width="32%" /></a>
+  <a href="docs/assets/05-finisher.gif"><img src="docs/assets/05-finisher.gif" alt="The finishing blow" width="32%" /></a>
+  <a href="docs/assets/06-chat.gif"><img src="docs/assets/06-chat.gif" alt="Party chat" width="32%" /></a>
+  <br />
+  <em>Click a preview to view the full animation</em>
+</p>
 
 We recommend subscribing on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483). You can also [install from source](#install-from-source). Enable only one installation at a time.
 

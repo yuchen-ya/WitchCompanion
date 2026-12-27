@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="ModPackage/WitchCompanion/Icon.png" alt="WitchCompanion" width="144" />
+<a href="docs/assets/steam-cover.jpg"><img src="docs/assets/steam-cover.jpg" alt="创意工坊封面 · 红帽女巫读书" width="180" /></a>
 
 # 我的朋友很少，我的token很多 · WitchCompanion
 
@@ -14,7 +14,17 @@
 
 > **每席需要你自备一个能持续调用 [MCP](https://modelcontextprotocol.io/) 工具的外部智能体。** Mod 不附带模型、账号或额度。使用云端模型时，构筑、战况、行动记录和队内交流会发送给你所选的模型服务，费用由你承担。建议先试一席。
 
-![四人队伍在地图上选择遭遇，AI 队友在左下角的「队伍交谈」里商量打法](docs/assets/map-chat.jpg)
+<p align="center">
+  <a href="docs/assets/01-lobby.gif"><img src="docs/assets/01-lobby.gif" alt="在大厅添加 AI 队友" width="32%" /></a>
+  <a href="docs/assets/02-deal.gif"><img src="docs/assets/02-deal.gif" alt="战斗开场发牌" width="32%" /></a>
+  <a href="docs/assets/03-combo.gif"><img src="docs/assets/03-combo.gif" alt="队友连续出牌" width="32%" /></a>
+  <br />
+  <a href="docs/assets/04-attack.gif"><img src="docs/assets/04-attack.gif" alt="战斗攻击" width="32%" /></a>
+  <a href="docs/assets/05-finisher.gif"><img src="docs/assets/05-finisher.gif" alt="终结一击" width="32%" /></a>
+  <a href="docs/assets/06-chat.gif"><img src="docs/assets/06-chat.gif" alt="队伍交谈" width="32%" /></a>
+  <br />
+  <em>点击动图查看原图</em>
+</p>
 
 推荐订阅 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483)，也可[从源码安装](#使用自己的存档)。请只启用其中一个版本。
 

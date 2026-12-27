@@ -31,12 +31,12 @@
 | --- | --- |
 | `WitchCompanion/` | 上传器选择此目录。根目录有配置、图标、安装说明和项目许可，`Scripts/` 内是 `Entry.dll`，`Setup/` 内是运行脚本、规则、Mono.Cecil 和它的许可。 |
 | `创意工坊正文.txt` | 将其中的 BBCode 粘贴到作品描述。该文件留在上传目录外。 |
-| [地图实机图](assets/map-chat.jpg) | 可用作工坊附图。附图和日志应先检查昵称、私人聊天、临时连接地址及账号信息。 |
+| [工坊封面](assets/steam-cover.jpg)与六张动图 | 中英文首页按工坊顺序展示[大厅](assets/01-lobby.gif)、[发牌](assets/02-deal.gif)、[连出](assets/03-combo.gif)、[攻击](assets/04-attack.gif)、[终结](assets/05-finisher.gif)、[交谈](assets/06-chat.gif)。替换前核对昵称、私人聊天、临时连接地址及账号信息。 |
 
 ## 更新现有条目
 
 1. 打开游戏目录下的 `Witch's Apocalyptic Journey_Data\StreamingAssets\Mod Upload Tool\WorkshopUploader.exe`。使用本机保留的 `.modproj` 关联原条目，核对作品 ID、所有者和游戏。仅选本次新建的 `WitchCompanion` 文件夹。保留原条目，避免重复创建。
-2. 核对创意工坊标题 **「我的朋友很少，我的token很多｜AI 联机队友 (MCP)」**（游戏内 `ModConfig.json` 的 `ModName` 保持简洁名「我的朋友很少，我的token很多」，不影响列表显示与 `ModName.ModAuthor` 校验）、预览 `Icon.png`、正文、更新说明和可见性。工坊说明应保留外部模型费用、磁盘占用、存档覆盖和隐私提醒。
+2. 核对创意工坊标题 **「我的朋友很少，我的token很多｜AI 联机队友 (MCP)」**（游戏内 `ModConfig.json` 的 `ModName` 保持简洁名「我的朋友很少，我的token很多」，不影响列表显示与 `ModName.ModAuthor` 校验）、[工坊封面](assets/steam-cover.jpg)、动图顺序、正文、更新说明和可见性。工坊说明应保留外部模型费用、磁盘占用、存档覆盖和隐私提醒。
 3. 核对订阅下载内容与打包目录。关闭游戏、[备份房主和各 AI 存档](workshop-install.md#resume)，停用重复手动安装的副本。核实只启用订阅版本，重进大厅能准备、添加队友和连接智能体。
 4. 运行代码变更后，复查领席与手动接管、准备与换角、房主手牌隐私、聊天与表情、战斗领奖和原档案续玩。记录复现步骤及未覆盖项。候选消失、重复扣款、误操作其他席位或隐私泄露都应先修复。
 5. 更新现有条目时保留原有可见性。回查作品 ID、版本、标题、正文和预览，核对[中文首页](../README.md)和[英文首页](../README_EN.md)中的工坊链接。
