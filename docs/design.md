@@ -9,7 +9,7 @@
 ### 本机传输方式（stdio 与 Streamable HTTP）
 
 - **stdio MCP（默认）**：由外部智能体直接拉起 `scripts/companion_mcp.py`，适合常规 `mcpServers` 配置与多智能体脚本分发。
-- **本机回环 HTTP MCP（`--local-http <slot_session>`，v0.5.0）**：在 Steam 房主大厅「管理队友」点击「复制 MCP 地址」时，由 `McpLink` 按需拉起 `companion_mcp.py --session <aiN> --local-http <32位会话ID>`，仅绑定 `127.0.0.1` 随机端口与 32 字节随机令牌路径，不接受代理头与 WebSocket。该端点单席互斥（`max_sessions=1`），无状态请求空闲 90 秒后自动释放控制权；房主移除席位、关闭 stdin 管道或退出游戏时自动终止，且绝不向宿主日志打印地址。
+- **本机回环 HTTP MCP（`--local-http <slot_session>`，v0.5.1）**：在 Steam 房主大厅「管理队友」点击「复制 MCP 地址」时，由 `McpLink` 按需拉起 `companion_mcp.py --session <aiN> --local-http <32位会话ID>`，仅绑定 `127.0.0.1` 随机端口与 32 字节随机令牌路径，不接受代理头与 WebSocket。该端点单席互斥（`max_sessions=1`），无状态请求空闲 90 秒后自动释放控制权；房主移除席位、关闭 stdin 管道或退出游戏时自动终止，且绝不向宿主日志打印地址。
 
 隔离双端调试时，原版 KCP 在本机回环地址连接两个独立游戏副本。每端在 Unity 主线程采集本席状态，通过 `build/session` 下的 JSON 文件与本机 MCP 服务交换快照、请求和回执。MCP 支持 stdio 与本机回环 HTTP，智能体负责持续观察和决策。Mod 不内置模型，也不替玩家决定出牌策略。
 
@@ -55,7 +55,8 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 | 回执 | 怎么继续 |
 | --- | --- |
-| `ok` | 席位或消息操作已处理，核对当前状态。 |
+| `ok` | 席位操作已处理，核对当前状态。 |
+| `queued` | 文字或表情已写入本席队列，尚未确认送达。继续行动，不要重发。 |
 | `submitted` | 已向原版提交。先读本次返回的 `recent_events` 与实时数值，仍有延迟效果时继续观察。 |
 | `partial` | 连出中途停止。检查 `submitted_count`、每张的 `receipts`、`reason` 和当前状态。已出牌不撤回，未确认的请求不要重发。 |
 | `stale` | 旧窗口、价格或目标失效。按返回的状态和当前候选重新决策。 |
@@ -89,7 +90,7 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 {"after_revision": 57, "until_decision": true, "timeout_seconds": 20}
 ```
 
-新消息、重开请求、换局、断连或失去席位都可能提前结束等待。先处理这些变化，失去控制时停止提交。等待不会暂停真人。
+新消息、对方的新表情、重开请求、换局、断连或失去席位都可能提前结束等待。自己的回显不会唤醒 `until_decision=true` 的等待。出牌后自动等待抽牌和连出期间，收到问候或表情不会打断动作。失去控制时停止提交。等待不会暂停真人。
 
 **等待时长。** `submit_action` 和 `submit_cards` 都接受顶层整数 `wait_ms`，范围为 0 到 10000 毫秒。它只限制提交后的额外观察。传 0 会在确认后立即返回。连出期间仍持有本席写锁，逐张等待回执和复核，末尾观察时才释放写锁。
 
@@ -153,8 +154,12 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 ## 聊天、接管与恢复
 
+从 v0.5.1 起，`send_message` 与 `send_emote` 各有独立的单条收件箱。写入成功立即返回 `queued`，不占用 `decision_id`，也不等待房主回执。若同类请求尚未取走，返回 `rejected` 和 `send_message_pending` 或 `send_emote_pending`，保留先前的请求。准备、出牌、购物和交还席位仍使用原来的指令与回执通道。
+
+游戏取件时复核本局、当前控制人、有效期、战斗序号与战斗状态。已过期、换局、失去控制或跨战斗的请求会失效。文字送达后出现在 `messages`，表情实际显示后出现在 `recent_emotes`。
+
 非战斗时真人用房主窗口的队伍聊天，智能体用 `send_message(text)` 发送单行文字，最多 240 个 UTF-16 代码单元。消息不依赖出牌窗口。双方阶段不一致、进战等待、动画、敌方行动、插入选牌、倒下和结算期间均停止文字交流，未送达的消息不会补发到战后。每条消息保留发送时的 `character_name`，切换角色只改变后续消息和会话标题。 房主键盘输入的消息标记为 `manual_input=true`，气泡署名“我”。房主 AI 和队友 AI 都用各自发言时的角色名。真人发言可以唤醒正在控制房主席位的模型，模型自己的发言不唤醒自己。
 
-领席后，`emotes` 单独列出本席可发的原版表情。工具 `send_emote` 只接收 `emote` 对象中的 `instance_id`，不接收文字、目标、贴图路径或策略指令。`submitted` 表示原版面板已接受。`recent_emotes` 按本端显示顺序记录来源、角色、表情名和战斗阶段。两席的实例编号不同。被遮挡、处于冷却或换了面板时，重读候选后再决定。
+领席后，`emotes` 单独列出本席可发的原版表情。工具 `send_emote` 只接收 `emote` 对象中的 `instance_id`，不接收文字、目标、贴图路径或策略指令。`recent_emotes` 按本端显示顺序记录来源、角色、表情名和战斗阶段。两席的实例编号不同。被遮挡、处于冷却或换了面板时，重读候选后再决定。
 
 若工具退出或连接断开，游戏端在心跳过期后约 5 秒交还控制。需要人工处理时按[启动说明](../README.md)唤回队友窗口并接管。恢复后先读本局状态，核对未结算动作和强制选择，再重新领取席位。断线不触发自动结束回合。

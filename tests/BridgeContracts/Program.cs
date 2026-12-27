@@ -305,19 +305,39 @@ static void RunTests(SessionFiles files, string root)
     Send(previous, "stale");
     Send(Play("host-card"), "rejected");
     Send(Command("choose_encounter"), "rejected");
+    var smuggled = Play();
+    smuggled["in_battle"] = true;
+    smuggled["battle_number"] = 1;
+    files.Publish("command.send_emote", smuggled);
     var chat = Command("send_message");
+    chat.Remove("decision_id");
+    chat["battle_number"] = 1;
+    chat["in_battle"] = true;
     chat["text"] = "战斗期间不送达";
-    Send(chat, "rejected");
-    Require(files.Read("chat") == null && Battle.Plays.Count == 0, "Unauthorized operation reached the game");
+    files.Publish("command.send_message", chat);
+    Frame();
+    Require(files.Read("chat") == null && Battle.Plays.Count == 0 &&
+        JToken.DeepEquals(State()["decision_id"], smuggled["decision_id"]),
+        "A social inbox accepted battle text or executed a gameplay action");
 
     var emote = Command("send_emote");
     emote.Remove("decision_id");
+    emote["battle_number"] = 1;
+    emote["in_battle"] = true;
     emote["instance_id"] = "other-seat";
-    Send(emote, "stale");
+    files.Publish("command.send_emote", emote);
+    Frame();
     emote["request_id"] = Guid.NewGuid().ToString("N");
     emote["instance_id"] = "wave";
+    emote["client_id"] = "other-agent";
+    files.Publish("command.send_emote", emote);
+    Frame();
+    emote["client_id"] = "agent";
+    emote["request_id"] = Guid.NewGuid().ToString("N");
     var beforeEmote = State()["decision_id"];
-    Send(emote, "submitted");
+    files.Publish("command.send_emote", emote);
+    Frame();
+    Frame();
     var shown = State()["recent_emotes"]!.Single();
     Require((string?)shown["name"] == "挥手" && (string?)shown["source"] == "companion" &&
         (string?)shown["character_name"] == "奈奈" && JToken.DeepEquals(beforeEmote, State()["decision_id"]) &&
@@ -411,8 +431,29 @@ static void RunTests(SessionFiles files, string root)
     var buy = Command("buy");
     buy["instance_id"] = "item";
     buy["price"] = Adventure.Price;
+    var greeting = Command("send_message");
+    greeting.Remove("decision_id");
+    greeting["battle_number"] = 0;
+    greeting["in_battle"] = false;
+    greeting["text"] = "准备好了";
+    files.Publish("command.send_message", greeting);
+    Frame();
+    Require(files.Read("chat") == null, "Old text leaked into the next non-combat phase");
+    greeting["battle_number"] = 1;
+    greeting["request_id"] = Guid.NewGuid().ToString("N");
+    files.Publish("command.send_message", greeting);
+    Frame();
+    Require((string?)files.Read("chat")?["text"] == "准备好了", "Text did not reach the host inbox");
+    // Leave the delivery unacknowledged. The next game command and emote must still run.
+    var nextGreeting = (JObject)greeting.DeepClone();
+    nextGreeting["request_id"] = Guid.NewGuid().ToString("N");
+    nextGreeting["text"] = "一起走吧";
+    files.Publish("command.send_message", nextGreeting);
+    emote["request_id"] = Guid.NewGuid().ToString("N");
+    emote["in_battle"] = false;
+    files.Publish("command.send_emote", emote);
     Adventure.Price++;
-    Send(buy, "stale");
+    Send(buy, "stale", 0.016f);
     buy["request_id"] = Guid.NewGuid().ToString("N");
     buy["decision_id"] = State()["decision_id"];
     Send(buy, "stale"); // A fresh decision still requires the current price.
@@ -420,6 +461,14 @@ static void RunTests(SessionFiles files, string root)
     buy["decision_id"] = State()["decision_id"];
     buy["price"] = Adventure.Price;
     Send(buy, "submitted");
+    Require(State()["recent_emotes"]!.Count() == 2 &&
+        JToken.DeepEquals(files.Read("chat")?["request_id"], greeting["request_id"]),
+        "Pending chat was overwritten or blocked an emote or purchase");
+    files.Publish("delivered", new JObject { ["request_id"] = greeting["request_id"], ["status"] = "ok" });
+    Frame();
+    Require(JToken.DeepEquals(files.Read("chat")?["request_id"], nextGreeting["request_id"]) &&
+        JToken.DeepEquals(files.Read("ack")?["request_id"], buy["request_id"]),
+        "The next text was lost or replaced the purchase receipt");
     Send(buy, "stale");
     Require(Adventure.Purchases == 1, "Charged for a stale or duplicate purchase");
     Adventure.AtSettlement = true;
@@ -489,6 +538,18 @@ static void HostDebug(SessionFiles files, string root)
             $"Host {kind} expected {status}, got {ack}");
         return next;
     }
+    JObject SendText(string text)
+    {
+        files.Publish("host.request.send_message", new JObject
+        {
+            ["kind"] = "send_message", ["text"] = text, ["client_id"] = "test-host",
+            ["request_id"] = Guid.NewGuid().ToString("N"), ["run_id"] = run,
+            ["expires_ms"] = SessionFiles.Now + 3000, ["battle_number"] = state["battle_number"],
+            ["in_battle"] = state["in_battle"]
+        });
+        Frame();
+        return Frame();
+    }
     Require(!(bool)state["debug_control"]!, "Host must be manual by default");
     Send("claim_seat", "rejected");
     host.PressControlButton();
@@ -512,7 +573,7 @@ static void HostDebug(SessionFiles files, string root)
     }
     using (File.Open(peerPath, FileMode.Open, FileAccess.Read, FileShare.None))
     {
-        state = Send("send_message", "stale", new JObject { ["text"] = "不可送达" });
+        state = SendText("不可送达");
         Require((string?)state["owner"] == "test-host" && !state["actions"]!.HasValues &&
             state["messages"] == null, "A locked peer file revoked control or allowed interaction");
     }
@@ -533,22 +594,23 @@ static void HostDebug(SessionFiles files, string root)
         ["run_id"] = run, ["request_id"] = "greeting", ["client_id"] = "test-companion",
         ["expires_ms"] = SessionFiles.Now + 3000, ["battle_number"] = 0, ["text"] = "我来补盾。"
     });
+    Frame();
     state = Frame();
     Require((string?)state["messages"]![0]!["source"] == "companion" &&
         (string?)state["messages"]![0]!["character_name"] == "阿米莉娅" && !host.ChatVisible,
         "An incoming message opened the conversation over the player's current screen");
-    state = Send("send_message", "ok", new JObject { ["text"] = "我负责前排" });
+    state = SendText("我负责前排");
     Require((string?)state["messages"]![1]!["source"] == "host" &&
         (string?)state["messages"]![1]!["character_name"] == "奈奈" &&
         (bool?)state["messages"]![1]!["manual_input"] == false && !host.ChatVisible,
         "The host MCP should send as host without opening a panel over game controls");
     Battle.Waiting = true;
-    state = Send("send_message", "rejected", new JObject { ["text"] = "进战中" });
+    state = SendText("进战中");
     Require((bool)state["in_battle"]! && !state["actions"]!.HasValues && state["messages"] == null,
         "Joining a fight exposed actions or chat");
     Battle.Waiting = false;
     state = Frame();
-    Require((int)state["battle_number"]! == 0 && state["messages"] != null && files.Read("battle-0-host") == null,
+    Require((int)state["battle_number"]! == 0 && state["messages"]!.Count() == 2 && files.Read("battle-0-host") == null,
         "A cancelled event fight advanced the counter, archived a phantom battle or blocked chat");
     host.Draft = "未发送";
     Battle.Waiting = true;
@@ -558,7 +620,7 @@ static void HostDebug(SessionFiles files, string root)
     peer["in_battle"] = true;
     peer["battle_number"] = 1;
     files.Publish("companion", peer);
-    state = Send("send_message", "rejected", new JObject { ["text"] = "战斗中" });
+    state = SendText("战斗中");
     Require((int)state["battle_number"]! == 1 && !host.ChatVisible && host.Draft == "" &&
         state["messages"] == null, "Battle count or chat after joining is wrong");
     var play = new JObject { ["decision_id"] = state["decision_id"], ["instance_id"] = "own", ["target_id"] = "m2" };

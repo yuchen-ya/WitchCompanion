@@ -131,6 +131,8 @@ class LocalMcpTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.status_code, status)
         async with Client(url, mode="legacy", read_timeout_seconds=5) as client:
             heartbeat = await self.claim(client)
+            greeting = await client.call_tool("send_message", {"text": "出发吧"})
+            self.assertEqual(greeting.structured_content["status"], "queued")
             state = await client.call_tool("get_state", {})
             self.assertTrue(state.structured_content["seat_claimed"])
             self.assertTrue(heartbeat.exists())

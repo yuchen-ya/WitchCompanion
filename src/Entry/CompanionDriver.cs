@@ -75,7 +75,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         float now = Time.realtimeSinceStartup;
         bool scheduled = now >= pollAt;
         if (scheduled) commandWakeBlocked = false;
-        bool commandWaiting = !scheduled && !commandWakeBlocked && connected && !manual && pendingChat == null &&
+        bool commandWaiting = !scheduled && !commandWakeBlocked && connected && !manual &&
             files.CommandPending(Inbox);
         if (!scheduled && !commandWaiting && !(owner != null && battle.NeedsRefresh)) return;
         pollAt = now + 0.12f;
@@ -197,24 +197,9 @@ internal sealed partial class CompanionDriver : MonoBehaviour
                 ReceiveChat(slot.Files, guest, allowed, ref slot.LastChat);
             }
         }
-        else if (!companion) ReceiveChat(files, peer, chatAllowed, ref lastChat);
         var state = Capture(ready);
         JObject? ack = null;
-        if (pendingChat != null)
-        {
-            var receipt = files.Read("delivered");
-            if ((string?)receipt?["request_id"] == pendingChat)
-            {
-                ack = Receipt(pendingChat, (string)receipt!["status"]!);
-                pendingChat = null;
-            }
-            else if (!chatAllowed || SessionFiles.Now >= chatExpires)
-            {
-                ack = Receipt(pendingChat, "unconfirmed");
-                pendingChat = null;
-            }
-        }
-        if (party == null && ack == null && pendingChat == null)
+        if (party == null)
         {
             if (files.TakeCommand(Inbox) is { } command)
             {
@@ -240,11 +225,41 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             // Republish a fresh snapshot next poll. Never repeat the consumed command
             // or acknowledge it before its state is visible.
             if (party != null) party.Publish(state);
-            else if (!files.Publish(companion ? "companion" : "host", encoded)) return;
-            lastPublished = encoded;
-            publishAt = Time.realtimeSinceStartup + 0.8f;
+            if (party != null || files.Publish(companion ? "companion" : "host", encoded))
+            {
+                lastPublished = encoded;
+                publishAt = Time.realtimeSinceStartup + 0.8f;
+            }
+            else ack = null;
         }
         if (ack != null) files.Publish(companion ? "ack" : "host.response", ack);
+        if (party == null)
+        {
+            if (!companion) ReceiveChat(files, peer, chatAllowed, ref lastChat);
+            PollSocial("send_emote", state, ready);
+            PollSocial("send_message", state, ready);
+        }
+    }
+
+    // The game action and its receipt are already complete. A slow host can
+    // delay the next text, never an emote, a card or handing back control.
+    private void PollSocial(string kind, JObject state, bool ready)
+    {
+        try
+        {
+            if (kind == "send_message" && pendingChat != null)
+            {
+                if (chatAllowed && SessionFiles.Now < chatExpires &&
+                    (string?)files.Read("delivered")?["request_id"] != pendingChat) return;
+                pendingChat = null;
+            }
+            if (files.TakeCommand(Inbox + "." + kind) is { } request)
+                Handle(request, state, ready, kind);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Debug.LogWarning($"[WitchCompanion] {kind} unavailable: {error.Message}");
+        }
     }
 
     private JObject Capture(bool ready, bool afterSkill = false)
@@ -368,17 +383,28 @@ internal sealed partial class CompanionDriver : MonoBehaviour
     private static JObject Receipt(string? id, string status) =>
         new() { ["request_id"] = id, ["status"] = status };
 
-    private JObject? Handle(JObject cmd, JObject state, bool ready)
+    private JObject? Handle(JObject cmd, JObject state, bool ready, string? socialKind = null)
     {
         string? id = cmd["request_id"]?.Type == JTokenType.String ? (string?)cmd["request_id"] : null;
         if (id == null || cmd["client_id"]?.Type != JTokenType.String || cmd["kind"]?.Type != JTokenType.String ||
             cmd["expires_ms"]?.Type != JTokenType.Integer || cmd["run_id"]?.Type != JTokenType.String ||
             cmd.Properties().Any(p => p.Name is not ("request_id" or "client_id" or "kind" or "run_id" or
-                "expires_ms" or "decision_id" or "instance_id" or "instance_ids" or "price" or "target_id" or "text")))
+                "expires_ms" or "decision_id" or "instance_id" or "instance_ids" or "price" or "target_id" or "text")
+                && !(socialKind != null && p.Name is "in_battle" or "battle_number")))
             return Receipt(id, "rejected");
 
         string client = (string)cmd["client_id"]!;
         string kind = (string)cmd["kind"]!;
+        if (socialKind != null)
+        {
+            if (kind != socialKind || cmd["decision_id"]?.Type is not (null or JTokenType.Null) ||
+                cmd["target_id"] != null || cmd["instance_ids"] != null || cmd["price"] != null ||
+                (kind == "send_message" && cmd["instance_id"] != null) ||
+                !JToken.DeepEquals(cmd["battle_number"], battleNumber) || !JToken.DeepEquals(cmd["in_battle"], inBattle))
+                return Receipt(id, "stale");
+        }
+        else if (kind is "send_message" or "send_emote")
+            return Receipt(id, "rejected");
         if ((string?)cmd["run_id"] != run || !requests.Add(id) ||
             !long.TryParse(cmd["expires_ms"]!.ToString(), out var expires))
             return Receipt(id, "stale");
@@ -408,8 +434,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         if (owner != client) return Receipt(id, "rejected");
         if (kind == "send_emote")
         {
-            if (cmd["instance_id"]?.Type != JTokenType.String || cmd["target_id"] != null ||
-                cmd["instance_ids"] != null || cmd["price"] != null || cmd["decision_id"]?.Type == JTokenType.String)
+            if (cmd["instance_id"]?.Type != JTokenType.String)
                 return Receipt(id, "rejected");
             string emote = (string)cmd["instance_id"]!;
             if (state["emotes"] is not JArray offered || !offered.Any(a => (string?)a["instance_id"] == emote))
@@ -424,13 +449,13 @@ internal sealed partial class CompanionDriver : MonoBehaviour
                 Append("host", (string)cmd["text"]!);
                 return Receipt(id, "ok");
             }
-            pendingChat = id;
-            chatExpires = expires;
-            files.Publish("chat", new JObject
+            if (!files.Publish("chat", new JObject
             {
                 ["run_id"] = run, ["request_id"] = id, ["battle_number"] = battleNumber,
                 ["expires_ms"] = expires, ["text"] = cmd["text"], ["client_id"] = client
-            });
+            })) return Receipt(id, "unconfirmed");
+            pendingChat = id;
+            chatExpires = expires;
             return null;
         }
 
@@ -468,6 +493,19 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         !string.IsNullOrWhiteSpace(s) && !s.Any(char.IsControl);
 
     private void ReceiveChat(SessionFiles channel, JObject? sender, bool available, ref string? previous)
+    {
+        try
+        {
+            DeliverChat(channel, sender, available, ref previous);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // Preserve the seat and never replay a line already appended to the transcript.
+            Debug.LogWarning($"[WitchCompanion] Chat delivery interrupted: {error.Message}");
+        }
+    }
+
+    private void DeliverChat(SessionFiles channel, JObject? sender, bool available, ref string? previous)
     {
         JObject? chat = channel.Read("chat");
         if (chat == null || (string?)chat["run_id"] != run ||

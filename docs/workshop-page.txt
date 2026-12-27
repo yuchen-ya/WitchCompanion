@@ -1,7 +1,7 @@
 朋友说「下次一定」，我给剩下三个座位各接了一个 AI。
 现在队伍满了，就看是先打穿终末旅途，还是我的 token 先烧完。
 
-[b]Windows 普通模式 · 1 名 Steam 房主 + 最多 3 名本机 AI 队友 · v0.5.0 测试版[/b]
+[b]Windows 普通模式 · 1 名 Steam 房主 + 最多 3 名本机 AI 队友 · v0.5.1 测试版[/b]
 
 [h2]这不是固定脚本，是真会打牌的大模型队友[/h2]
 你操作自己的角色、决定走哪条路和何时出发；大厅里一键补满空位，剩下最多 3 名队友交给各自独立的外部 AI 智能体。
@@ -9,7 +9,7 @@
 [list]
 [*] [b]各自规划构筑[/b]：AI 会阅读职业主动/被动与已解锁扩展包，自主选职业、伙伴、本源和卡包组合；局内自己拿牌、选遗物、逛商店、铭刻、删牌，并按近期战况调整方向。
 [*] [b]公平信息视野[/b]：每席 AI 只看自己的手牌，看不到你的手牌；依靠敌方意图、队友血盾魔能和已发生的公开行动与你配合，支持多牌顺序连出。
-[*] [b]真联机氛围[/b]：关卡间隙可展开左下角「队伍交谈」一起商量路线与整备厅换装；战斗内外都能发原版角色表情（战斗中禁文字，保留原版节奏）。
+[*] [b]真联机氛围[/b]：关卡间隙可展开左下角「队伍交谈」一起商量路线与整备厅换装；战斗内外都能发原版角色表情（战斗中禁文字，保留原版节奏）。文字和表情分开排队，AI 发完就能继续准备、购物或出牌。
 [*] [b]随时查看与接管[/b]：大厅管理面板可随时添加或移除队友；局内按 [b]Ctrl+F1 / F2 / F3[/b] 唤出或隐藏对应 AI 窗口，随时手动接管。
 [*] [b]省 token 机制[/b]：动作回执附带增量状态与关键规则定义，完整构筑与历史按需查询，内置从本机提取的 1,130 条资料与 16 项判定笔记。
 [/list]
@@ -45,5 +45,5 @@
 
 [hr][/hr]
 [h2]English Summary[/h2]
-[b]WitchCompanion (v0.5.0 Beta)[/b] lets a Steam host add up to 3 independent LLM agents as co-op teammates in Normal Mode via MCP (Streamable HTTP or stdio). Each AI runs in a save-isolated local client, sees only its own hand, plans its own build/packs, chats between encounters, and uses native emotes.
+[b]WitchCompanion (v0.5.1 Beta)[/b] lets a Steam host add up to 3 independent LLM agents as co-op teammates in Normal Mode via MCP (Streamable HTTP or stdio). Each AI runs in a save-isolated local client, sees only its own hand, plans its own build/packs, chats between encounters, and uses native emotes. Separate chat and emote queues let teammates keep playing while messages are in transit.
 [b]Requirements:[/b] Windows, ~4 GiB free disk space, [b]uv[/b], and your own MCP-compatible AI agent(s) (no LLM or API credits included). Click the one-click setup button inside a Normal Mode host lobby, then copy each seat's local MCP URL or stdio config from the lobby management bar. (Game UI & extracted reference text are currently in Simplified Chinese.)

@@ -1,6 +1,6 @@
 {
   "ModName": "我的朋友很少，我的token很多",
-  "ModVersion": "0.5.0",
+  "ModVersion": "0.5.1",
   "ModAuthor": "WitchCompanion",
   "ModDescription": "普通模式房主可在大厅一键准备并补满最多三名 AI，按席位复制 MCP 地址和启动提示词。需要 uv 和外部智能体，模型费用自理。",
   "IconPath": "Icon.png",

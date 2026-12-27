@@ -33,6 +33,7 @@ REMOVAL_PHASES = {
 ACK_SECONDS = 3
 NEXT_CARD_SECONDS = 2
 FOLLOWUP_ACTIONS = {"play_card", "use_skill", "choose_cards", "overclock"}
+SOCIAL_REQUESTS = {"send_message", "send_emote"}
 TEAM_FIELDS = (
     "id", "instance_id", "character_name", "career", "hp", "max_hp", "shield", "status",
     "selectable", "power", "max_power", "ended", "resources", "money", "statuses",
@@ -162,7 +163,8 @@ class CompanionBridge:
         self.spent = set()
         self.run = None
         self.observed_run = None
-        self.message_revision = 0
+        self.social_revision = 0
+        self.last_message = self.last_emote = None
         self.busy = asyncio.Lock()
 
     def read_seat(self, seat):
@@ -196,6 +198,7 @@ class CompanionBridge:
         battle = local.get("battle_id")
         if run and run != self.run:
             self.spent.clear()
+            self.last_message = self.last_emote = None
             self.run = run
         if run != self.state.get("run_id") or battle != self.state.get("battle_id"):
             self.history.clear()
@@ -274,8 +277,15 @@ class CompanionBridge:
             or (state[self.seat] or {}).get("hand_ready") is not False
         )
         if state != self.state:
-            if state.get("messages") and state["messages"] != self.state.get("messages"):
-                self.message_revision = self.revision + 1
+            # A temporarily absent snapshot must not make an old greeting look new.
+            if state.get("messages") and state["messages"][-1] != self.last_message:
+                self.last_message = state["messages"][-1]
+                self.social_revision = self.revision + 1
+            incoming = next((e for e in reversed(state.get("recent_emotes", []))
+                             if e.get("source") == self.other), None)
+            if incoming and incoming != self.last_emote:
+                self.last_emote = incoming
+                self.social_revision = self.revision + 1
             self.state = state
             self.revision += 1
 
@@ -317,11 +327,10 @@ class CompanionBridge:
                     current_build=player.get("current_build"), starting_build=player.get("starting_build"),
                     enabled_packs=self.state.get("enabled_packs"))
 
-    def _wake_for_decision(self, run, after_revision):
+    def _wake_for_decision(self, run):
         state = self.state
         return (state["decision_ready"] or not state["connected"] or not state["seat_claimed"]
-                or state.get("run_id") != run or state.get("restart_requested")
-                or self.message_revision > after_revision)
+                or state.get("run_id") != run or state.get("restart_requested"))
 
     async def wait(self, after_revision, timeout_seconds, until_decision=False):
         deadline = time.monotonic() + timeout_seconds
@@ -329,7 +338,7 @@ class CompanionBridge:
         while True:
             self.refresh()
             changed = self.revision != after_revision
-            if changed and (not until_decision or self._wake_for_decision(run, after_revision)):
+            if changed and (not until_decision or self._wake_for_decision(run) or self.social_revision > after_revision):
                 return self._snapshot(timed_out=False)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -387,18 +396,21 @@ class CompanionBridge:
             await asyncio.sleep(0.1)
 
     async def request(self, kind, decision_id=None, wait_ms=None, **params):
+        if kind in SOCIAL_REQUESTS:
+            self.refresh()
+            receipt = await self._request(kind, None, **params)
+            return self.view(**receipt)
         if self.busy.locked():
             return self.view(status="rejected", reason="command_pending")
         async with self.busy:
             self.refresh()
             start = self.state
-            revision = self.revision
             receipt = await self._request(kind, decision_id, **params)
         if receipt["status"] != "submitted" or not decision_id:
             return self.view(**receipt)
-        return await self._followup(start, revision, kind, wait_ms, **receipt)
+        return await self._followup(start, kind, wait_ms, **receipt)
 
-    async def _followup(self, start, revision, kind, wait_ms, **receipt):
+    async def _followup(self, start, kind, wait_ms, **receipt):
         # The command is already final. Only observe here, outside the writer
         # lock, so a client can still release the seat while waiting.
         automatic = wait_ms is None
@@ -415,7 +427,7 @@ class CompanionBridge:
                 # Re-read once, never authorize from the old view or resend the command.
                 await asyncio.sleep(min(0.01, max(0, deadline - time.perf_counter())))
                 self.refresh()
-            if self._wake_for_decision(start.get("run_id"), revision):
+            if self._wake_for_decision(start.get("run_id")):
                 break
             # Some cards end this seat's turn while the teammate keeps playing.
             if automatic and (self.state.get("stage") != "player"
@@ -482,7 +494,6 @@ class CompanionBridge:
         async with self.busy:
             self.refresh()
             start = self.state
-            revision = self.revision
             if not decision_id or start["decision_id"] != decision_id:
                 return result("stale", "decision_closed")
             if not self._card_sequence_open(start):
@@ -513,7 +524,7 @@ class CompanionBridge:
                         break
                     if reason:
                         return result("partial", reason)
-        return await self._followup(start, revision, "play_card", wait_ms,
+        return await self._followup(start, "play_card", wait_ms,
                                     status="partial" if reason else "submitted", reason=reason,
                                     receipts=receipts, submitted_count=submitted)
 
@@ -550,11 +561,20 @@ class CompanionBridge:
         command = dict(request_id=request_id, client_id=self.client_id, run_id=state["run_id"],
                        kind=kind, decision_id=decision_id, expires_ms=int((time.time() + ACK_SECONDS) * 1000),
                        **params)
+        # Independent single-entry inboxes. Neither social request owns a decision
+        # or waits for the game, the other inbox, or a host delivery receipt.
+        social = kind in SOCIAL_REQUESTS
         try:
-            if not publish(self.command, command, replace=False):
+            if social:
+                command.update(battle_number=state.get("battle_number", 0), in_battle=state["in_battle"])
+                inbox = self.command.with_suffix(f".{kind}.json")
+                written = await asyncio.to_thread(publish, inbox, command, replace=False)
+            else:
+                written = publish(self.command, command, replace=False)
+            if not written:
                 return dict(status="rejected", reason="command_io_error")
         except FileExistsError:
-            return dict(status="rejected", reason="command_pending")
+            return dict(status="rejected", reason=f"{kind}_pending" if social else "command_pending")
         except (FileNotFoundError, PermissionError) as error:
             logging.warning("Cannot create command link: %s", error)
             return dict(status="rejected", reason="command_io_error")
@@ -563,6 +583,8 @@ class CompanionBridge:
             if decision_id:
                 self.spent.add(decision_id)
             return dict(request_id=request_id, status="unconfirmed", reason="command_io_error")
+        if social:
+            return dict(request_id=request_id, status="queued")
         if decision_id:
             self.spent.add(decision_id)
         published = time.perf_counter()

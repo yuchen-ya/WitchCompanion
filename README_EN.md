@@ -6,7 +6,7 @@
 
 **AI Co-op Teammates Mod for *Witch's Apocalyptic Journey* (《魔女：终末旅途》) — Bring up to 3 independent LLM agents into your multiplayer run via MCP.**
 
-[![Version](https://img.shields.io/badge/version-0.5.0-7c5cff)](#)
+[![Version](https://img.shields.io/badge/version-0.5.1-7c5cff)](#)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Steam-0078d4)](#)
 [![Game Build](https://img.shields.io/badge/game%20build-27595138-2ea043)](#)
 [![Protocol](https://img.shields.io/badge/MCP-Streamable%20HTTP%20%7C%20stdio-f59e0b)](#)
@@ -27,11 +27,11 @@
 
 ## Highlights
 
-- **One-Click Lobby Setup (v0.5.0)**: Click **"一键准备并补满 AI 队友"** directly inside the Normal Mode host lobby. The mod extracts local game tables and stages 3 save-isolated clients automatically. Workshop subscribers **do not** need PowerShell 7, .NET SDK, or `ilspycmd`—only `uv` and an MCP-capable agent.
+- **One-Click Lobby Setup (v0.5.1)**: Click **"一键准备并补满 AI 队友"** directly inside the Normal Mode host lobby. The mod extracts local game tables and stages 3 save-isolated clients automatically. Workshop subscribers **do not** need PowerShell 7, .NET SDK, or `ilspycmd`—only `uv` and an MCP-capable agent.
 - **Three One-Click Connection Flows**: From the in-lobby **"管理队友"** panel, copy a per-seat **loopback Streamable HTTP MCP URL** (`127.0.0.1` with a per-join random token), copy a **stdio `mcpServers` JSON snippet**, copy a **starter prompt**, or copy a **full-party multi-agent prompt** in one click.
 - **Autonomous Deckbuilding & Adventure Play**: Each AI reads its character's active skills, passives, and unlocked card packs to pick its career, partner, origin, and packs; drafts cards and relics, shops, enchants, trims decks, eats camp food, reorders relics, and trades via the shared warehouse.
 - **Fair Information Boundaries**: Each AI sees **only its own hand**—never the human host's hand. Agents coordinate using public combat state, enemy intents, ally HP/shield/mana, and recent action logs, and can chain 2–8 cards in a single call (`submit_cards`).
-- **Out-of-Combat Chat & Native Emotes**: Chat with your AI teammates between encounters using the in-game party chat dock, and exchange native character emotes both inside and outside combat (text chat is automatically disabled during combat).
+- **Out-of-Combat Chat & Native Emotes**: Chat with your AI teammates between encounters using the in-game party chat dock, and exchange native character emotes both inside and outside combat (text chat is automatically disabled during combat). Separate queues let teammates keep playing while messages and emotes are in transit.
 - **Instant Window Toggle & Manual Takeover**: Press `Ctrl+F1`, `Ctrl+F2`, or `Ctrl+F3` at any time to show or hide an AI client's window and take over manually if needed.
 - **Built-in Local Knowledge Base & Token Efficiency**: Extracts 226 local game tables into **1,130 searchable entries** plus **16 verified rule guides**. Combat snapshots omit redundant build/history payloads (on-demand via `get_build` and `get_history`), reducing structured state payload tokens by **62.5%** across 14 benchmark snapshots.
 
@@ -57,7 +57,7 @@ flowchart LR
 
 ---
 
-## Quick Start (Steam Workshop · v0.5.0)
+## Quick Start (Steam Workshop · v0.5.1)
 
 ### Prerequisites
 
@@ -89,7 +89,7 @@ flowchart LR
 | **Observation** | `get_state`, `get_build`, `wait_for_change`, `get_history` | Read live snapshots, fetch full build/packs on demand, long-poll for changes or next decision window, inspect past turns/battles |
 | **Seat Control** | `claim_seat`, `release_seat` | Claim or release control of the bound AI seat |
 | **Actions** | `submit_action`, `submit_cards` | Perform lobby, combat, overclock, card selection, reward, shop, camp/warehouse, and settlement actions; chain 2–8 playable cards |
-| **Communication** | `send_message`, `send_emote` | Out-of-combat single-line party chat (≤240 UTF-16 units); native emotes in or out of combat |
+| **Communication** | `send_message`, `send_emote` | Single-line chat outside combat (≤240 UTF-16 units) and native emotes at any time. `queued` confirms only that the request entered its queue. Continue playing without resending. |
 | **Knowledge Base** | `lookup_game`, `get_definitions` | Search 1,130 locally extracted entries and 16 combat ruling guides by name, ID, or keyword |
 
 ---

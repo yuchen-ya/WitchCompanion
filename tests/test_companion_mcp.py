@@ -72,7 +72,7 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
             while not path.exists():
                 await asyncio.sleep(0.01)
         value = json.loads(path.read_bytes())
-        if filename in ("command.json", "host.request.json"):
+        if filename.startswith(("command.", "host.request.")):
             path.unlink()
             self.assertEqual(value["run_id"], self.peer["run_id"])
             self.assertGreater(value["expires_ms"], time.time() * 1000)
@@ -332,14 +332,15 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         invalid = await self.client.call_tool("send_emote", {"emote": wave | {"text": "进攻"}})
         self.assertTrue(invalid.is_error)
         self.assertEqual((await self.call("send_emote", emote=dict(instance_id="unlisted")))["status"], "stale")
-        pending = asyncio.create_task(self.call("send_emote", emote=wave))
-        request = await self.take()
+        result = await self.call("send_emote", emote=wave)
+        self.assertEqual(result["status"], "queued")
+        self.assertEqual(result["decision_id"], state["decision_id"])
+        request = await self.take("command.send_emote.json")
         self.assertEqual(request["kind"], "send_emote")
         self.assertNotIn("text", request)
         self.peer.update(emotes=[], recent_emotes=[dict(source="companion", name="挥手", seq=1)])
         self.sync()
-        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
-        after = await pending
+        after = await self.call("get_state")
         self.assertEqual(after["recent_emotes"], self.peer["recent_emotes"])
         self.assertEqual(after["decision_id"], state["decision_id"])
         self.assertNotIn("messages", after)
@@ -348,15 +349,62 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "command.json").exists())
 
     @with_session
+    async def test_chat_emote_and_ready_are_independent_when_no_delivery_arrives(self):
+        self.peer.update(decision_id="ready-now", actions=[dict(kind="ready")],
+                         emotes=[dict(instance_id="wave", name="挥手")])
+        self.sync()
+        state = await self.claim()
+        message = await self.call("send_message", text="出发吧")
+        self.assertEqual(message["status"], "queued")
+        pending = asyncio.create_task(self.call("submit_action", decision_id=state["decision_id"],
+                                                action=dict(kind="ready")))
+        ready = await self.take()
+        wave = await self.call("send_emote", emote=dict(instance_id="wave"))
+        self.assertEqual(wave["status"], "queued")
+        self.assertIsNone(wave["decision_id"])
+        duplicate = await self.call("send_emote", emote=dict(instance_id="wave"))
+        self.assertEqual(duplicate["reason"], "send_emote_pending")
+        self.assertEqual((await self.call("send_message", text="重复"))["reason"], "send_message_pending")
+        self.write("ack", dict(request_id=ready["request_id"], status="submitted"))
+        self.assertEqual((await pending)["status"], "submitted")
+        self.assertEqual((await self.take("command.send_message.json"))["text"], "出发吧")
+        self.assertEqual((await self.take("command.send_emote.json"))["instance_id"], "wave")
+
+    @with_session
+    async def test_wait_for_decision_wakes_for_friendly_emote_but_not_own(self):
+        state = await self.claim()
+        self.peer["recent_emotes"] = [dict(source="companion", name="挥手", seq=1)]
+        self.sync()
+        own = await self.call("wait_for_change", after_revision=state["revision"],
+                              timeout_seconds=0, until_decision=True)
+        self.assertTrue(own["timed_out"])
+        self.peer["recent_emotes"].append(dict(source="host", name="开心", seq=2))
+        self.sync()
+        other = await self.call("wait_for_change", after_revision=own["revision"],
+                                timeout_seconds=0, until_decision=True)
+        self.assertFalse(other["timed_out"])
+        self.assertEqual(other["recent_emotes"][-1]["name"], "开心")
+        self.host["messages"].append(dict(source="host", seq=1, text="出发吧"))
+        self.sync()
+        await self.call("get_state")
+        (self.root / "host.json").unlink()
+        self.write("companion", self.peer | {"recent_emotes": []})
+        missing = await self.call("get_state")
+        self.assertFalse(missing["connected"])
+        self.sync()
+        restored = await self.call("wait_for_change", after_revision=missing["revision"],
+                                   timeout_seconds=0, until_decision=True)
+        self.assertTrue(restored["timed_out"])
+
+    @with_session
     async def test_chat_and_takeover(self):
         state = await self.claim()
-        pending = asyncio.create_task(self.call("send_message", text="接下来怎么分工？"))
-        request = await self.take()
+        result = await self.call("send_message", text="接下来怎么分工？")
+        self.assertEqual(result["status"], "queued")
+        request = await self.take("command.send_message.json")
         self.assertEqual(request["text"], "接下来怎么分工？")
         self.host["messages"].append(dict(seq=1, source="companion", text=request["text"]))
         self.sync()
-        self.write("ack", dict(request_id=request["request_id"], status="ok"))
-        self.assertEqual((await pending)["status"], "ok")
         wait = await self.call("wait_for_change", after_revision=state["revision"], timeout_seconds=0.15)
         self.assertTrue(wait["timed_out"])
         self.host["floor"] = 1
@@ -448,6 +496,7 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.record_card_play("a2")
         end_turn = dict(kind="end_turn")
         self.peer.update(decision_id="drawing", actions=[end_turn])
+        self.peer["recent_emotes"] = [dict(source="host", seq=1, name="挥手")]
         self.peer["player"]["hand_ready"] = False
         self.sync()
         self.write("ack", dict(request_id=request["request_id"], status="submitted"))
@@ -488,6 +537,8 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
     @with_session
     async def test_submit_cards_in_order_and_reject_concurrent_action(self):
         cards = self.card_sequence()
+        self.peer["emotes"] = [dict(instance_id="wave", name="挥手")]
+        self.sync()
         cards.insert(1, dict(instance_id="a4"))
         _, attack, guard, end_turn = self.peer["actions"]
         remaining_offers = ([attack, guard, end_turn], [attack, end_turn], [end_turn])
@@ -496,6 +547,10 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         for number, (card, remaining) in enumerate(zip(cards, remaining_offers, strict=True), 1):
             command = await self.take()
             self.assertEqual(command["kind"], "play_card")
+            if number == 1:
+                wave = await self.call("send_emote", emote=dict(instance_id="wave"))
+                self.assertEqual(wave["status"], "queued")
+                self.assertEqual((await self.take("command.send_emote.json"))["instance_id"], "wave")
             self.assertEqual(command["decision_id"], f"d{number}")
             self.assertEqual(command["instance_id"], card["instance_id"])
             self.assertEqual(command.get("target_id"), card.get("target_id"))
@@ -1005,12 +1060,12 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(here["actions"], self.host["actions"])
             self.assertEqual((await self.take("host.heartbeat.json"))["client_id"], self.host["owner"])
 
-            send = asyncio.create_task(host("send_message", text="准备好了吗？"))
-            message = await self.take("host.request.json")
+            send = await host("send_message", text="准备好了吗？")
+            self.assertEqual(send["status"], "queued")
+            message = await self.take("host.request.send_message.json")
             self.host["messages"].append(dict(source="host", seq=1, text=message["text"]))
             self.sync()
-            self.write("host.response", dict(request_id=message["request_id"], status="ok"))
-            self.assertEqual((await send)["revision"], here["revision"])
+            self.assertEqual(send["revision"], here["revision"])
             self.assertEqual((await self.call("get_state"))["messages"], self.host["messages"])
             self.host["messages"].append(dict(source="host", seq=2, text="等等我", manual_input=True))
             self.sync()

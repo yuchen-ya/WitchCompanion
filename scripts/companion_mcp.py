@@ -175,7 +175,8 @@ def create_server(directory, seat="companion", *, bridge=None):
             "move_card 在主牌和备选间移动。平时开牌组可用 decompose_card 花钱销毁，商店可用 sell_card 卖牌收钱。"
             "sell_relic 会卖掉自己的遗物，和卸下不同。销毁和出售均不可撤销。price 是菜单标价，expected_gain 是预计到账。"
             "提交后核对本席构筑和金币，结果不明时勿重发。"
-            "非战斗交流像同桌玩家一样简短，自然回应对方，避免复述指令、字段或操作日志。"
+            "收到新问候或表情时，即使已准备或等待队友，也可简短自然回应，不要重复回复旧消息。战斗中只能用表情。"
+            "文字和表情各自异步排队，queued 仅表示入队，直接继续行动，不等回话、不重发。送达看 messages 和 recent_emotes。"
             "用 character_name 称呼对方。有 emotes 时可按情境自行发表情，战斗中也可用。"
             "recent_emotes 是本机实际显示过的表情。不要刷屏或用表情编码传话。"
             "每次 submit_action 只发一个动作，submitted 表示已提交，效果看后续观察。"
@@ -210,7 +211,7 @@ def create_server(directory, seat="companion", *, bridge=None):
         until_decision: bool = False,
     ) -> dict[str, object]:
         """默认等局势、窗口或消息变化。until_decision=true 可跳过中间状态，直到本席可操作、
-        收到来信、重开请求或席位连接变化。超时仍返回最新快照，标记 timed_out。"""
+        收到新消息、对方表情、重开请求或席位连接变化。超时仍返回最新快照，标记 timed_out。"""
         return await bridge.wait(after_revision, timeout_seconds, until_decision)
 
     @server.tool()
@@ -231,12 +232,12 @@ def create_server(directory, seat="companion", *, bridge=None):
 
     @server.tool()
     async def send_message(text: str) -> dict[str, object]:
-        """仅限双方都在非战斗界面。发送一条单行消息，最多 240 个 UTF-16 单位。"""
+        """双方非战斗时异步发送单行消息，最多 240 个 UTF-16 单位。queued 表示已排队，继续行动。"""
         return await bridge.request("send_message", text=text)
 
     @server.tool()
     async def send_emote(emote: Emote) -> dict[str, object]:
-        """从本席 emotes 选择一个原版表情。emote 只填 instance_id。战斗内外均可，不消耗行动窗口。"""
+        """从本席 emotes 异步发送表情，只填 instance_id。战斗内外均可，queued 后直接继续行动。"""
         return await bridge.request("send_emote", instance_id=emote.instance_id)
 
     @server.tool()
