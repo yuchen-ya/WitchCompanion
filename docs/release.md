@@ -1,15 +1,16 @@
-# WitchCompanion 0.7.0 发布检查
+# WitchCompanion 0.8.0 发布检查
 
 [安装与排错](workshop-install.md) · [工坊正文](workshop-page.txt) · [更新日志](../CHANGELOG.md) · [实测记录](playtest.md) · [贡献指南](../CONTRIBUTING.md)
 
 **适用于 Windows Steam 版《魔女：终末旅途》普通模式，一名真人房主带 1～3 名本机 AI。** 需要 uv 和用户自备的外部 MCP 智能体。实测游戏 Build 为 `27595138`。多名真人与 AI 混房未验证。
 
-0.7.0 将单步和多步操作统一为 `act`。旧版工具已移除。发布说明需提醒订阅玩家[重新准备和连接](workshop-install.md#upgrade)，自定义客户端需按[新字段](mcp-context-plan.md)刷新工具列表并更新调用和返回解析。
+0.8.0 在领席时核对协议，战斗状态和重复牌面改用同帧共享字段。发布说明需提醒订阅玩家[重新准备、重启服务并刷新工具列表](workshop-install.md#upgrade)，自定义客户端需按[新字段](mcp-context-plan.md)更新解析。
 
 ## 各版本验证范围
 
 | 版本 | 实测范围 | 结果 |
 | --- | --- | --- |
+| 0.8.0 | [本机离线回放](mcp-context-plan.md#replay-080) | C# 契约、59 项 stdio、5 项本机 HTTP、11 项计划回归及 3 项知识库检查通过。7 个战斗返回核对了 54 个候选，未启动游戏。 |
 | 0.7.0 | [隔离双席](playtest.md#pair-070) · [离线回归](mcp-context-plan.md#离线回归) · [实战日志回放](mcp-context-plan.md#replay) | C# 契约、56 项 stdio、5 项本机 HTTP、7 项计划回归及 3 项知识库检查通过。16 个战斗返回逐项核对了 118 个候选。 |
 | 0.6.0 | [离线回归与 MCP 返回量对照](mcp-context-plan.md#离线测量) | C# 契约、52 项 stdio、5 项本机 HTTP 和 2 项知识库测试通过。模拟房主、队友各连续读取 10 次。未重跑实机整局。 |
 | 0.5.5 | [工坊订阅包与隔离双端](playtest.md#private-055) | 实际下载包跑通第 4 层战斗、领奖和回图。另在隔离场景验证复活中断、回执超时、快照缺失和鬼牌标记。未用本版重跑真人三席整局。 |
@@ -25,7 +26,7 @@
 ./scripts/package-workshop.ps1 -GameDirectory $game
 ```
 
-脚本从 `ModConfig.json` 读取 `ModVersion`，每次新建 `build/workshop/版本-时间戳/`。它会编译和打包，不部署到游戏，也不上传。0.7.0 的上传目录应有 **16 个文件**，其中 `Setup/scripts/` 下有 8 个脚本，包含 `companion_compact.py`。
+脚本从 `ModConfig.json` 读取 `ModVersion`，每次新建 `build/workshop/版本-时间戳/`。它会编译和打包，不部署到游戏，也不上传。0.8.0 的上传目录应有 **16 个文件**，其中 `Setup/scripts/` 下有 8 个脚本，包含 `companion_compact.py`。
 
 | 产物 | 用法 |
 | --- | --- |

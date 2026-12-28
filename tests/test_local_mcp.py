@@ -12,6 +12,7 @@ import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 import httpx2
@@ -318,6 +319,8 @@ class PlanTest(unittest.IsolatedAsyncioTestCase):
     def observe(self, command):
         seq = len(self.events) + 1
         data = dict(instance_id=command["instance_id"], kind=command["kind"], round=1)
+        if "target_id" in command:
+            data["targets"] = [command["target_id"]]
         self.events.extend([dict(data, seq=seq, event="submitted", request_id=command["request_id"]),
                             dict(data, seq=seq + 1, event="observed", submission_seq=seq)])
 
@@ -388,6 +391,115 @@ class PlanTest(unittest.IsolatedAsyncioTestCase):
         self.ack(first)
         result = await pending
         self.assertEqual((result["status"], result["reason"]), ("partial", "card_changed"))
+        self.assertFalse(self.bridge.command.exists())
+
+    async def test_end_turn_requires_an_explicit_legal_last_step(self):
+        card = dict(kind="play_card", instance_id="card")
+        end = dict(kind="end_turn")
+        self.show("start", [card])
+        self.bridge.view()
+        for offers, refs in [
+            ([card], ["c1", "end_turn"]),
+            ([card, end], ["end_turn", "c1"]),
+            ([card, end], ["c1", "end_turn", "end_turn"]),
+            ([dict(kind="overclock", instance_id="card"), end], ["o1", "end_turn"]),
+        ]:
+            with self.subTest(refs=refs):
+                self.show("start", offers)
+                result = await self.bridge.act("start", [dict(ref=ref) for ref in refs])
+                self.assertEqual((result["status"], result["receipts"]), ("rejected", []))
+                self.assertFalse(self.bridge.command.exists())
+
+    async def test_skill_card_and_finish_waits_for_observation_and_settled_hand(self):
+        skill = dict(kind="use_skill", instance_id="skill")
+        card = dict(kind="play_card", instance_id="card", targets=["e0"])
+        end = dict(kind="end_turn")
+        self.player["pending_cards"] = 0
+        self.show("start", [skill, card, end], animating=False)
+        self.bridge.view()
+        pending = asyncio.create_task(self.bridge.act("start", [
+            dict(ref="s1"), dict(ref="c1", target="e0"), dict(ref="end_turn")], wait_ms=0))
+        first = await self.take("use_skill", "start")
+        self.observe(first)
+        self.show("next", [card, end], animating=True)
+        self.ack(first)
+        second = await self.take("play_card", "next")
+        self.assertEqual(second["target_id"], "e0")
+        self.show("unobserved", [end], animating=False)
+        self.ack(second)
+        await asyncio.sleep(0.04)
+        self.observe(second)
+        for window, animating, count, ready in [
+            ("animation", True, 0, True), ("queued", False, 1, True), ("drawing", False, 0, False),
+        ]:
+            self.player.update(pending_cards=count, hand_ready=ready)
+            self.show(window, [end], animating=animating)
+            await asyncio.sleep(0.04)
+        self.player["hand_ready"] = True
+        self.show("settled", [end], animating=False)
+        finish = await self.take("end_turn", "settled")
+        self.show(None, [], stage="enemy")
+        self.ack(finish)
+        result = await pending
+        self.assertEqual((result["status"], result["submitted_count"], result["observed_count"]), ("submitted", 3, 2))
+        self.assertEqual([r["ref"] for r in result["receipts"]], ["s1", "c1", "end_turn"])
+
+    async def test_finish_stops_on_other_choices_or_missing_evidence(self):
+        card = dict(kind="play_card", instance_id="card", targets=["e0"])
+        end = dict(kind="end_turn")
+        steps = [dict(ref="c1", target="e0"), dict(ref="end_turn")]
+        self.player["pending_cards"] = 0
+        for case, reason in [
+            ("play_card", "other_actions_available"), ("use_skill", "other_actions_available"),
+            ("overclock", "other_actions_available"), ("selection", "selection_required"),
+            ("new_round", "battle_interrupted"), ("wrong_target", "unexpected_submission"),
+            ("wrong_round", "next_card_timeout"), ("unobserved", "next_card_timeout"),
+            ("animating", "turn_not_settled"),
+        ]:
+            with self.subTest(case=case), patch("companion_bridge.NEXT_CARD_SECONDS", 0):
+                self.show(case, [card, end], animating=False)
+                self.bridge.view()
+                pending = asyncio.create_task(self.bridge.act(case, steps))
+                command = await self.take("play_card", case)
+                if case != "unobserved":
+                    self.observe(command)
+                if case == "wrong_target":
+                    self.events[-2]["targets"] = ["e1"]
+                elif case == "wrong_round":
+                    self.events[-1]["round"] = 2
+                offers = [end]
+                if case in ("play_card", "use_skill", "overclock"):
+                    offers.append(dict(kind=case, instance_id="another"))
+                extra = {"selection": "Burn"} if case == "selection" else {}
+                self.show(case + "-after", offers, animating=case == "animating",
+                          round=2 if case == "new_round" else 1, **extra)
+                self.ack(command)
+                result = await pending
+                self.assertEqual((result["status"], result["reason"], result["stopped_at"]), ("partial", reason, 2))
+                self.assertEqual([r["request_id"] for r in result["receipts"]], [command["request_id"]])
+                self.assertEqual([r["ref"] for r in result["not_attempted"]], ["end_turn"])
+                if case == "animating":
+                    self.assertEqual((result["next"], result["settling"]), ("wait", True))
+                self.assertFalse(self.bridge.command.exists())
+
+    async def test_stale_finish_returns_current_round_without_retry(self):
+        card = dict(kind="play_card", instance_id="card")
+        end = dict(kind="end_turn")
+        self.player["pending_cards"] = 0
+        self.show("start", [card, end], animating=False)
+        self.bridge.view()
+        pending = asyncio.create_task(self.bridge.act("start", [dict(ref="c1"), dict(ref="end_turn")]))
+        first = await self.take("play_card", "start")
+        self.observe(first)
+        self.show("finish", [end], animating=False)
+        self.ack(first)
+        finish = await self.take("end_turn", "finish")
+        self.show("reopened", [card, end], animating=False)
+        self.ack(finish, "stale")
+        result = await asyncio.wait_for(pending, timeout=0.5)
+        self.assertEqual((result["status"], result["decision_id"], result["next"]), ("partial", "reopened", "act"))
+        self.assertEqual([r["status"] for r in result["receipts"]], ["submitted", "stale"])
+        self.assertEqual(result["not_attempted"], [])
         self.assertFalse(self.bridge.command.exists())
 
     async def test_no_ordinary_play_waits_for_passive_and_unconfirmed_blocks_resubmission(self):

@@ -8,8 +8,10 @@
 
 ### 本机传输方式（stdio 与 Streamable HTTP）
 
-- **stdio MCP（默认）**：由外部智能体直接拉起 `scripts/companion_mcp.py`，适合常规 `mcpServers` 配置与多智能体脚本分发。
-- **本机回环 HTTP MCP（`--local-http <slot_session>`）**：在 Steam 房主大厅「管理队友」点击「复制 MCP 地址」时，由 `McpLink` 按需拉起 `companion_mcp.py --session <aiN> --local-http <32位会话ID>`，仅绑定 `127.0.0.1` 随机端口与 32 字节随机令牌路径，不接受代理头与 WebSocket。该端点单席互斥（`max_sessions=1`），无状态请求空闲 90 秒后自动释放控制权；房主移除席位、关闭 stdin 管道或退出游戏时自动终止，且绝不向宿主日志打印地址。
+0.8.0 的 MCP 服务调用 `claim_seat()` 时会在本机请求中写入 `mcp_protocol="act/2"`。调用方无需传参。旧进程即使看到新脚本也可能继续运行旧代码。游戏端在分配空席前检查标识，不匹配就拒绝领席，返回 `restart_mcp_and_refresh_tools`，大厅对应行提示重启服务并刷新工具列表。新服务成功领席后提示消失。该检查只用于判别协议版本，席位归属、授权和租约独立校验。
+
+- **stdio MCP（默认）**　单席和全队启动提示词的末行附带所选档案的 `mcpServers` 配置。外部客户端按席启动 `scripts/companion_mcp.py`。已配置服务的玩家可在「手动配置」中选择「仅复制提示词」。
+- **本机回环 HTTP MCP（`--local-http <slot_session>`）**　在 Steam 房主大厅「管理队友 → 手动配置」点击「复制 MCP 地址」时，由 `McpLink` 按需拉起 `companion_mcp.py --session <aiN> --local-http <32位会话ID>`，仅绑定 `127.0.0.1` 随机端口与 32 字节随机令牌路径，不接受代理头与 WebSocket。该端点单席互斥（`max_sessions=1`），无状态请求空闲 90 秒后自动释放控制权。房主移除席位、关闭 stdin 管道或退出游戏时自动终止。地址不会写入提示词或宿主日志。
 
 隔离双端调试时，原版 KCP 在本机回环地址连接两个独立游戏副本。每端在 Unity 主线程采集本席状态，通过 `build/session` 下的 JSON 文件与本机 MCP 服务交换快照、请求和回执。MCP 支持 stdio 与本机回环 HTTP，智能体负责持续观察和决策。Mod 不内置模型，也不替玩家决定出牌策略。
 
@@ -50,7 +52,7 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 两端同局在线时，`connected` 为真。若队友已进入战斗等待，自己仍在事件页，`synced` 暂为假，队友数据未知，双方不能聊天。此时仍可领取本席并按 `actions` 结束当前事件。等待方不能代点。进入 `joining` 即禁聊，战斗序号在原版确认开战后才递增。
 
-[模拟对局](example-state.json)里，房主打出魔能屏障，当前魔能为 0。队友手中两张法杖敲头，`c1` 需 1 点魔能、造成 5 点伤害，`c2` 为 0 费、造成 7 点伤害。若决定用后者攻击 6 血的 `m1`，向 `act` 传入以下参数。
+[模拟对局](example-state.json)里，房主打出魔能屏障，当前魔能为 0。队友手中三张法杖敲头，`c1` 需 1 点魔能、造成 5 点伤害，`c2` 和 `c3` 均为 0 费、造成 7 点伤害。若决定用第二张攻击 6 血的 `m1`，向 `act` 传入以下参数。
 
 ```json
 {"decision_id":"demo-b1-c7","steps":[{"ref":"c2","target":"m1"}]}
@@ -70,7 +72,7 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 ### 减少重复读取
 
-`snapshot_status=unavailable` 表示暂时缺少可靠快照，操作候选关闭，本席归属可能为 `null`。用 `wait_for_change` 继续只读等待，不据此重领或重发。等待超时仍然没有数据时继续保持禁写。原版明确断开、接管或换局时立即收回旧操作权限。旧操作因切换界面失效时，若能核对决策编号，`previous_phase` 给出此前的界面，`phase` 给出最新界面。
+`snapshot_status=unavailable` 表示暂时缺少可靠快照，操作候选关闭，本席归属可能为 `null`。只读等待，不重领或重发。成功配对后，任一端快照从最后写入起满 5 秒仍未刷新，或明确断线、读到本会话的退出标记，`wait_for_change` 会返回 `next=stop`、`reason=disconnected`、`timed_out=false`。同一 `revision` 再等也会立即返回。尚未建立连接时不会按这条时间限制判退出。原版接管或换局时收回旧操作权限。旧操作因切换界面失效时，若能核对决策编号，`previous_phase` 给出此前的界面，`phase` 给出最新界面。
 
 先看回执的 `status`，再看同一份快照。战斗中的 `recent_events` 最多列最近 6 条事件。用 `self`、`allies` 和 `enemies` 核对即时数值。回看更早记录或战后复盘时调用 `get_history`。出牌效果仍可能在联机同步中。
 
@@ -112,7 +114,9 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 提交前一次解析整串，固定原始实例和目标。已使用或重复的短号、无效目标和错误报价均会阻止提交。开始执行后，每一步都要确认本席对应的 `observed`，在新窗口核对下一步的实例、费用、牌面和目标。无法继续时返回已尝试的 `receipts`、`stopped_at` 和 `not_attempted`。收到 `partial` 也可能已有 `next=act`，此时只根据新候选重新决策。
 
-每步之间最多等 2 秒。选牌、换局、接管、生命中断、复起、重开或失去行动权都会阻止继续执行旧计划。已出手的动作不撤回。遇 `selection=Burn` 时在新窗口提交 `choose_cards`。超频、跳过、交易和结束回合只能独立指定。收到 `unconfirmed` 时先查看 `verification`，只有匹配原始请求的回执或本席同战同实例的提交及观察证据才能解除未确认状态。服务不会自动重发。
+每步之间最多等 2 秒。选牌、换局、接管、生命中断、复起、重开或失去行动权都会阻止继续执行旧计划。已出手的动作不撤回。遇 `selection=Burn` 时在新窗口提交 `choose_cards`。超频、跳过和交易只能独立指定。收到 `unconfirmed` 时先查看 `verification`，只有匹配原始请求的回执或本席同战同实例的提交及观察证据才能解除未确认状态。服务不会自动重发。
+
+若当前就有 `end_turn`，智能体可在普通牌或技能后显式追加 `{"ref":"end_turn"}`，计入 8 步上限。只有同一回合内前面的动作都已核实、手牌就绪、待抽数为零、动画结束且唯一候选是结束回合时才提交。出现其他合法操作会返回 `partial` 和 `other_actions_available`，结算仍未完成时按 `next` 继续等待。遗漏这一步不会自动结束。单独提交 `end_turn` 仍可主动放弃其他机会。
 
 局外可安排一串移牌，再明确指定 `close_deck` 和可选的 `map_ready`。领奖可依次指定金币、遗物，并在末步选择打开祝福或卡牌组。选中祝福后可指定 `acknowledge_item` 以及 `after_blessing_cards` 中已知的卡组。实际展示必须与新获得的祝福对应。每次跨面板都要等原版出现唯一对应的合法操作。详见[组合示例](mcp-context-plan.md#deck)。
 
@@ -154,7 +158,7 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 ## 如何解读状态
 
-**战斗快照**　`actions.play_card` 的 `cost` 是预计扣费。`required_power` 为门槛，与扣费相等时省略。单位状态的共享字段见同帧 `statuses`。`visible_change` 的 `status_changes` 按定义记录前后层数，`null` 表示该侧无此状态，0 表示零层。详见[战斗字段](mcp-context-plan.md#battle)。
+**战斗快照**　`actions.play_card` 中的 `same_as` 指向本帧首张完全相同的牌，提交时仍用所选行的 `ref`。`cost` 是预计扣费。`required_power` 为门槛，与扣费相等时省略。按本帧 `status_fields.units` 读取单位状态行，按 `status_fields.definitions` 读取顶层 `statuses` 的定义行。`visible_change` 的 `status_changes` 按定义记录前后层数，`null` 表示该侧无此状态，0 表示零层。详见[战斗字段](mcp-context-plan.md#battle)。
 
 - **开局与当前构筑**　`get_build()` 按定义合并相同普通卡和祝福，保留铭刻等特殊实例。`details=true` 返回本席完整 `starting_build`、`current_build` 和启用卡包。未知项为 `null`。
 - **定义与实例**　操作行的 `id` 是定义编号，可用 `get_definitions` 查询。单位的 `id` 用于目标匹配，若同时给出 `instance_id` 则用后者。`ref` 来自本窗原始候选，名称、`slot` 和资料 ID 均不能授权操作。重抽、变形或换窗后重新读取本次候选。

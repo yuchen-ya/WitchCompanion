@@ -106,6 +106,7 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         pending = asyncio.create_task(self.call("claim_seat"))
         request = await self.take()
         self.assertEqual(request["kind"], "claim_seat")
+        self.assertEqual(request["mcp_protocol"], "act/2")
         self.peer["owner"] = request["client_id"]
         self.sync()
         self.write("ack", dict(request_id=request["request_id"], status="ok"))
@@ -158,6 +159,8 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view["next"], "act")
         self.assertEqual([(item["ref"], item["slot"]) for item in view["actions"]["play_card"]],
                          [("c1", 2), ("c4", 1)])
+        self.assertEqual(view["actions"]["play_card"][1], dict(ref="c4", slot=1, same_as="c1"))
+        self.assertNotIn("status_fields", view)
         self.assertEqual((view["host"]["hp"], view["allies"][0]["hp"]), (3, 4))
         self.assertEqual(view["recent_emotes"], [])
         raw = (await self.call("get_state", raw=True))["raw"]
@@ -172,6 +175,35 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         merged = await self.call("get_state")
         self.assertNotIn("host", merged)
         self.assertTrue(merged["allies"][0]["host"])
+
+    @with_session
+    async def test_shared_card_faces_preserve_costs_targets_and_independent_commands(self):
+        self.battle()
+        card = dict(definition_id="card_1", cost=1, required_power=1, effect="造成5点伤害。")
+        hand = [dict(card, instance_id=str(i)) for i in range(6)]
+        hand[1]["cost"] = 0
+        hand[2]["required_power"] = 2
+        hand[3]["effect"] = "造成7点伤害。"
+        self.peer["player"]["hand"] = hand
+        self.peer["actions"] = [dict(kind="play_card", instance_id=item["instance_id"], targets=["m1"])
+                                for item in hand]
+        self.peer["actions"][4]["targets"] = ["m2"]
+        self.sync()
+        state = await self.claim()
+        offers = state["actions"]["play_card"]
+        self.assertEqual([item["cost"] for item in offers[:5]], [1, 0, 1, 1, 1])
+        self.assertEqual(offers[2]["required_power"], 2)
+        self.assertEqual(offers[3]["effect"], hand[3]["effect"])
+        self.assertEqual(offers[4]["targets"], ["m2"])
+        self.assertEqual(offers[5], dict(ref="c6", slot=6, same_as="c1"))
+        pending = asyncio.create_task(self.call("act", decision_id="d1", steps=[dict(ref="c6", target="m1")],
+                                                wait_ms=0))
+        command = await self.take()
+        self.assertEqual((command["instance_id"], command["target_id"]), ("5", "m1"))
+        self.record_card_play(command)
+        self.sync()
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        self.assertEqual((await pending)["receipts"][0]["ref"], "c6")
 
     @with_session
     async def test_resume_groups_plain_copies_and_matches_only_same_seat_history(self):
@@ -407,7 +439,8 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         toxin = dict(definition_id="buff_toxin", stacks=1)
         self.peer["player"]["statuses"] = [dict(flow, name="心流", type="特性", effect=None, upper_bound=9999)]
         self.peer.update(allies=[dict(statuses=None), dict(statuses=[])],
-                         enemies=[dict(statuses=[dict(flow, upper_bound=9999, name="异名", effect="实时")])])
+                         enemies=[dict(statuses=[dict(flow, upper_bound=9999, name="异名", effect="实时",
+                                                     reduce_per_turn=1, reduce_per_use=2, reduce_per_attacked=3)])])
         hp = dict(instance_id="m1", hp_before=10, hp=8, hp_delta=-2, shield_before=0, shield=0, shield_delta=0,
                   statuses_before=[weak], statuses=[flow])
         shield = dict(instance_id="m2", hp_before=8, hp=8, hp_delta=0, shield_before=0, shield=2, shield_delta=2,
@@ -420,11 +453,15 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.sync()
         history = await self.call("get_history", details=True, round=2)
         state = await self.call("get_state")
-        self.assertEqual(state["self"]["statuses"], [dict(name="心流", stacks=0, cap=9999)])
-        self.assertEqual(state["enemies"][0]["statuses"], [dict(flow, name="异名", cap=9999, effect="实时")])
+        fields = state["status_fields"]
+        self.assertEqual(fields["units"][:4], ["name", "stacks", "cap", "decay"])
+        self.assertEqual(state["self"]["statuses"], [["心流", 0, 9999]])
+        self.assertEqual(dict(zip(fields["units"], state["enemies"][0]["statuses"][0])),
+                         dict(flow, name="异名", cap=9999, effect="实时", decay=1, reduce_per_use=2, reduce_per_attacked=3))
         self.assertEqual(state["allies"], self.peer["allies"])
-        self.assertEqual(state["statuses"]["心流"]["id"], "buff_flow")
-        self.assertIn("buff_weak", [rule["id"] for rule in state["statuses"].values()])
+        self.assertEqual(fields["definitions"][0], "id")
+        self.assertEqual(state["statuses"]["心流"][0], "buff_flow")
+        self.assertIn("buff_weak", [rule[0] for rule in state["statuses"].values()])
         self.assertEqual(state["recent_events"][0], dict(seq=1, event="visible_change", round=2, source="host", changes=[
             dict(instance_id="m1", hp=8, hp_delta=-2, status_changes={"buff_weak": [2, None], "buff_flow": [None, 0]}),
             dict(instance_id="m2", shield=2, shield_delta=2), unknown, duplicate]))
@@ -436,9 +473,10 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
             self.peer["enemies"][0]["statuses"] = [status]
             self.sync()
             changed = await self.call("get_state")
-            self.assertNotIn("cap", changed["statuses"]["心流"])
-            self.assertEqual(changed["self"]["statuses"][0]["cap"], 9999)
-            self.assertEqual(changed["enemies"][0]["statuses"][0].get("cap"), status.get("upper_bound"))
+            self.assertNotIn("cap", changed["status_fields"]["definitions"])
+            self.assertEqual(changed["self"]["statuses"], [["心流", 0, 9999]])
+            enemy = dict(zip(changed["status_fields"]["units"], changed["enemies"][0]["statuses"][0]))
+            self.assertEqual(enemy.get("cap"), status.get("upper_bound"))
 
     @with_session
     async def test_resume_uses_host_floor_with_local_resources(self):
@@ -493,9 +531,10 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         before = await self.call("get_state")
         self.assertNotIn("hand", before["host"])
         self.assertNotIn("card_1", before["definitions"])
-        flow = before["statuses"]["心流"]
+        flow = dict(zip(before["status_fields"]["definitions"], before["statuses"]["心流"]))
         self.assertEqual((flow["type"], flow["rarity"]), ("特性", 3))
-        self.assertEqual(before["self"]["statuses"][0]["stacks"], 4)
+        self.assertEqual(before["status_fields"]["units"], ["name", "stacks"])
+        self.assertEqual(before["self"]["statuses"], [["心流", 4]])
         for _ in range(10):
             self.assertEqual(await self.call("get_state"), before)
         self.assertEqual({f.name for f in self.root.iterdir()}, {"companion.json", "host.json"})
@@ -1888,6 +1927,49 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await pending)["status"], "submitted")
 
     @with_session
+    async def test_expired_companion_stops_wait_even_when_host_keeps_publishing(self):
+        state = await self.claim()
+        # Only the companion publisher stalls. Use the original file's remaining lifetime.
+        os.utime(self.root / "companion.json", (time.time() - 4,) * 2)
+        self.assertTrue((await self.call("get_state"))["connected"])
+        self.write("host", self.host)
+        async with asyncio.timeout(3):
+            for until_decision in (True, False):
+                state = await self.call("wait_for_change", after_revision=state["revision"],
+                                        until_decision=until_decision, timeout_seconds=30)
+                self.assertEqual((state["next"], state["reason"]), ("stop", "disconnected"))
+                self.assertFalse(state["connected"])
+                self.assertFalse(state["timed_out"])
+                self.assertNotIn("snapshot_status", state)
+            while (self.root / "heartbeat.json").exists():
+                await asyncio.sleep(0.05)
+        self.sync()
+        self.assertTrue((await self.call("get_state"))["seat_claimed"])
+
+    @with_session
+    async def test_only_current_session_quit_stops_fresh_pair_and_allows_new_session(self):
+        session = "a" * 32
+        self.host["session_id"] = self.peer["session_id"] = session
+        self.sync()
+        (self.root / f"host-{'b' * 32}.quit").touch()
+        state = await self.claim()
+        marker = self.root / f"host-{session}.quit"
+        marker.touch()
+        stopped = await self.call("wait_for_change", after_revision=state["revision"],
+                                  until_decision=True, timeout_seconds=0)
+        self.assertFalse(stopped["timed_out"])
+        self.assertEqual((stopped["next"], stopped["reason"]), ("stop", "disconnected"))
+        self.assertFalse(stopped["connected"])
+        self.assertFalse(stopped["seat_claimed"])
+        marker.unlink()
+        self.assertEqual((await self.call("get_state"))["next"], "stop")
+        self.host["session_id"] = self.peer["session_id"] = "c" * 32
+        self.host["run_id"] = self.peer["run_id"] = "run2"
+        self.peer["owner"] = None
+        self.sync()
+        self.assertEqual((await self.call("get_state"))["next"], "claim")
+
+    @with_session
     async def test_snapshot_gap_blocks_writes_and_waits_for_fresh_decision(self):
         self.battle()
         before = await self.claim()
@@ -1977,6 +2059,9 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(disconnected["timed_out"])
         self.assertFalse(disconnected["connected"])
         self.assertFalse(disconnected["decision_ready"])
+        repeated = await self.call("wait_for_change", after_revision=disconnected["revision"], timeout_seconds=0)
+        self.assertEqual((repeated["next"], repeated["reason"], repeated["timed_out"]),
+                         ("stop", "disconnected", False))
 
     @with_session
     async def test_wait_keeps_lease_and_allows_other_calls(self):

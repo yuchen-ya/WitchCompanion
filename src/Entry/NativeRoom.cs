@@ -27,6 +27,7 @@ internal sealed class NativeRoom : MonoBehaviour
     private WorkshopSetup? setup;
     private bool prepared;
     private GameEntryUI? fillLobby;
+    private AiSlot? manualSlot;
     private AiSlot? pendingCopy;
     private string? notice;
     private float noticeUntil;
@@ -124,6 +125,7 @@ internal sealed class NativeRoom : MonoBehaviour
                 File.Delete(QuitFile(slot));
                 process.Dispose();
                 clients.Remove(slot);
+                if (manualSlot == slot) manualSlot = null;
                 party.Slots.RemoveAt(i);
             }
             else if (!NetworkServer.activeHost || GameServer.Instance == null ||
@@ -204,26 +206,48 @@ internal sealed class NativeRoom : MonoBehaviour
         if (managing)
         {
             y += 37;
-            GUI.Box(new Rect(center - 331, y, 476, 28),
-                "每席接一个智能体  ·  本机地址仅本次入队有效，请勿分享");
-            if (filling || party.Slots.Any(slot => slot.State == null))
-                GUI.Box(new Rect(center + 149, y, 182, 28), "等待队友入房…");
-            else if (GUI.Button(new Rect(center + 149, y, 182, 28), "复制全队开局指令"))
-                Copy("全队开局指令和 stdio 配置",
-                    McpLink.PartyPrompt(root, party.Slots.Select(slot => slot.Number).ToArray()));
+            bool multiple = party.Slots.Count > 1;
+            GUI.Box(new Rect(center - 331, y, multiple ? 476 : 662, 28),
+                "每席一个智能体  ·  启动提示词已含本机 stdio 配置");
+            var team = new Rect(center + 149, y, 182, 28);
+            bool allJoined = true;
             foreach (var slot in party.Slots)
             {
                 y += 33;
                 string marker = Path.Combine(Channel(slot.Number), "companion.show");
                 string action = File.Exists(marker) ? "隐藏" : "显示";
                 var guest = players.FirstOrDefault(p => p.Id == slot.Id);
-                string status = guest == null || slot.State == null ? "加入中" :
+                bool joined = guest != null && slot.State != null;
+                allJoined &= joined;
+                string status = !joined ? "加入中" :
                     slot.State?["owner"]?.Type == JTokenType.String ? "在线" : "待连接";
-                if (GUI.Button(new Rect(center - 331, y, 245, 31),
-                    $"{slot.Number} · {guest?.Name ?? AiSlot.DisplayName(null)} · {status} · {action}"))
+                string label = slot.State?.Value<bool>("outdated_mcp") == true
+                    ? $"{slot.Number} · 请重启 MCP 并刷新工具列表 · {action}"
+                    : $"{slot.Number} · {guest?.Name ?? AiSlot.DisplayName(null)} · {status} · {action}";
+                if (GUI.Button(new Rect(center - 331, y, 245, 31), label))
                     ToggleWindow(marker);
-                DrawConnection(slot, center, y);
+                var prompt = new Rect(center - 82, y, 211, 31);
+                if (!joined) GUI.Box(prompt, "等待入房");
+                else if (GUI.Button(prompt, multiple ? "复制本席提示词" : "复制启动提示词"))
+                    Copy($"档案 {slot.Number} 的启动提示词和 stdio 配置", McpLink.StartupPrompt(root, slot.Number));
+                if (GUI.Button(new Rect(center + 133, y, 138, 31), manualSlot == slot ? "收起配置" : "手动配置"))
+                {
+                    pendingCopy = null;
+                    manualSlot = manualSlot == slot ? null : slot;
+                }
                 if (GUI.Button(new Rect(center + 275, y, 56, 31), "移除")) Stop(slot);
+                if (manualSlot == slot)
+                {
+                    y += 33;
+                    DrawManualConnection(slot, center, y);
+                }
+            }
+            if (multiple)
+            {
+                if (filling || !allJoined) GUI.Box(team, "等待队友入房…");
+                else if (GUI.Button(team, "复制全队提示词"))
+                    Copy("全队提示词和 stdio 配置",
+                        McpLink.StartupPrompt(root, party.Slots.Select(slot => slot.Number).ToArray()));
             }
         }
         string? message = Time.unscaledTime < noticeUntil ? notice : error;
@@ -273,8 +297,9 @@ internal sealed class NativeRoom : MonoBehaviour
         noticeUntil = Time.unscaledTime + 3;
     }
 
-    private void DrawConnection(AiSlot slot, float center, float y)
+    private void DrawManualConnection(AiSlot slot, float center, float y)
     {
+        GUI.Box(new Rect(center - 331, y, 245, 31), "地址仅本次入队有效，请勿分享");
         links.TryGetValue(slot, out var link);
         string profile = $"档案 {slot.Number} 的";
         if (pendingCopy == slot && link?.Url is string url) Copy(profile + "本机 MCP 地址", url);
@@ -299,10 +324,10 @@ internal sealed class NativeRoom : MonoBehaviour
                 }
             }
         }
-        if (GUI.Button(new Rect(center + 48, y, 115, 31), "复制启动提示词"))
-            Copy(profile + "启动提示词", McpLink.Prompt(slot.Number));
-        if (GUI.Button(new Rect(center + 167, y, 104, 31), "复制 stdio"))
+        if (GUI.Button(new Rect(center + 48, y, 104, 31), "复制 stdio"))
             Copy(profile + "stdio 配置", McpLink.StdioConfig(root, slot.Number));
+        if (GUI.Button(new Rect(center + 156, y, 115, 31), "仅复制提示词"))
+            Copy(profile + "纯提示词", McpLink.PlayPrompt(slot.Number));
     }
 
     // Start only the extra listener, once the host actually requests a guest.

@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import time
 from typing import Literal, get_args
 from uuid import uuid4
@@ -32,6 +33,7 @@ REMOVAL_PHASES = {
     "decompose_card": {"deck"},
 }
 ACK_SECONDS = 3
+SNAPSHOT_LIFETIME_MS = 5000
 NEXT_CARD_SECONDS = 2
 PLAYS = {"play_card", "use_skill"}
 FOLLOWUP_ACTIONS = {"play_card", "use_skill", "choose_cards", "overclock", "eat_food",
@@ -229,7 +231,8 @@ def resolve_plan(state, steps):
     if len({(a["kind"], a.get("instance_id")) for a in plan}) != len(plan):
         return [], [], "rejected"
     if state.get("in_battle"):
-        allowed = all(kind in PLAYS for kind in kinds)
+        allowed = (all(kind in PLAYS for kind in kinds[:-1])
+                   and (kinds[-1] in PLAYS or offers[-1] == {"kind": "end_turn"}))
     elif state["phase"] == "deck":
         count = kinds.count("move_card")
         allowed = kinds[:count] == ["move_card"] * count and kinds[count:] in (
@@ -311,6 +314,10 @@ class CompanionBridge:
         self.state = {}
         self.history = {}
         self.spent = set()
+        self.session = None
+        self.quit_file = None
+        self.stopped = False
+        self.pair_expires_ms = None
         self.run = None
         self.observed_run = None
         self.social_revision = 0
@@ -322,7 +329,7 @@ class CompanionBridge:
 
     def read_seat(self, seat):
         data, modified = read_json(self.directory / f"{seat}.json")
-        if (abs(time.time() - modified) > 5 or data.get("seat") != seat
+        if (abs(time.time() - modified) * 1000 >= SNAPSHOT_LIFETIME_MS or data.get("seat") != seat
                 or not isinstance(data.get("run_id"), str) or not data["run_id"]
                 or not isinstance(data.get("in_battle"), bool)):
             return {}, None
@@ -357,6 +364,30 @@ class CompanionBridge:
         if local.get("connected") is not True or (peer and (
                 peer.get("run_id") != local.get("run_id") or peer.get("session_id") != local.get("session_id"))):
             local = {}
+        paired = bool(local) and peer.get("connected") is True
+        if paired:
+            session = local.get("session_id")
+            if session != self.session:
+                self.session = session
+                self.stopped = False
+                self.quit_file = None
+                if isinstance(session, str) and re.fullmatch(r"[0-9a-fA-F]{32}", session):
+                    self.quit_file = self.directory / f"host-{session}.quit"
+            # Use the older publisher's deadline, never the time of a failed read.
+            self.pair_expires_ms = min(host_time, companion_time) + SNAPSHOT_LIFETIME_MS
+        elif self.pair_expires_ms is not None and (
+                host.get("connected") is False or companion.get("connected") is False):
+            self.pair_expires_ms = 0
+        if self.quit_file and self.quit_file.exists():
+            self.stopped = True
+        disconnected = self.stopped or (
+            not paired and self.pair_expires_ms is not None and time.time() * 1000 >= self.pair_expires_ms
+        )
+        if disconnected:
+            local = {}
+            paired = False
+            if self.stopped:
+                self.released = True
         run = local.get("run_id")
         battle = local.get("battle_id")
         if run and run != self.run:
@@ -367,7 +398,6 @@ class CompanionBridge:
         if run != self.state.get("run_id") or battle != self.state.get("battle_id"):
             self.history.clear()
 
-        paired = bool(local) and peer.get("connected") is True
         synced = paired and local["in_battle"] == peer["in_battle"] and peer.get("battle_id") == battle
         claimed = authorized and local.get("owner") == self.client_id
         state = {key: local[key] for key in (
@@ -385,7 +415,9 @@ class CompanionBridge:
                      host_status=host.get("status"), companion_status=companion.get("status"),
                      room_open=host.get("room_open"), seat_available=paired and authorized and not local.get("owner"),
                      decision_id=None, actions=[])
-        if unavailable:
+        if disconnected:
+            state["reason"] = "disconnected"
+        elif unavailable:
             state["snapshot_status"] = "unavailable"
             if not local:
                 state["seat_claimed"] = None
@@ -493,7 +525,7 @@ class CompanionBridge:
                     snapshot["next"] = "verify"
                 else:
                     self.pending = None
-            if self.observed_run and self.state.get("run_id") != self.observed_run:
+            if self.observed_run and self.state.get("run_id") and self.state["run_id"] != self.observed_run:
                 snapshot["next"] = "stop"
                 snapshot["reason"] = "run_changed"
         if self.state[self.seat] is not None:
@@ -558,6 +590,8 @@ class CompanionBridge:
         while True:
             self.refresh()
             changed = self.revision != after_revision
+            if self.state.get("reason") == "disconnected":
+                return self._snapshot(timed_out=False)
             if (changed and self.state.get("snapshot_status") != "unavailable"
                     and (not until_decision or self._wake_for_decision(run) or self.social_revision > after_revision)):
                 return self._snapshot(timed_out=False)
@@ -620,7 +654,7 @@ class CompanionBridge:
                     except (FileNotFoundError, PermissionError) as error:
                         logging.warning("Cannot renew seat lease: %s", error)
                     self.next_heartbeat = time.monotonic() + 1
-            elif self.next_heartbeat and self.released:
+            elif self.next_heartbeat and (self.released or self.state.get("reason") == "disconnected"):
                 self.clear_heartbeat()
             await asyncio.sleep(0.1)
 
@@ -727,13 +761,14 @@ class CompanionBridge:
             events = [e for (seat, seq), e in self.history.items() if seat == self.seat and seq > before]
         submissions = [e for e in events if e.get("event") == "submitted"]
         matches = [e for e in submissions if e.get("kind") == receipt["kind"] and e.get("instance_id") == instance_id
-                   and e.get("round") == start.get("round") and e.get("request_id") == receipt["request_id"]]
+                   and e.get("round") == start.get("round") and e.get("request_id") == receipt["request_id"]
+                   and ("targets" not in e or e["targets"] == [receipt.get("target_id")])]
         submission = matches[0] if len(matches) == 1 else None
         if submission:
             receipt["submission_seq"] = submission["seq"]
             observation = next((e for e in events if e.get("event") == "observed" and e.get("kind") == receipt["kind"]
                                 and e.get("instance_id") == instance_id and e.get("submission_seq") == submission["seq"]
-                                and e["seq"] > submission["seq"]), None)
+                                and e.get("round") == start.get("round") and e["seq"] > submission["seq"]), None)
             if observation:
                 if receipt["status"] == "unconfirmed":
                     receipt.update(status="submitted", reason=None, receipt_source="battle_history")
@@ -756,9 +791,18 @@ class CompanionBridge:
                 return interruption
             if unexpected:
                 return "unexpected_submission"
-            decision = self.state["decision_id"]
-            if decision and (self.state[self.seat] or {}).get("hand_ready") is True and receipt["effect_status"] == "observed":
-                actions = self.state["actions"]
+            state = self.state
+            player = state[self.seat] or {}
+            actions = state["actions"]
+            settling = False
+            if next_play["kind"] == "end_turn":
+                # A passive draw or refund can reopen a choice after ActionAfter.
+                if state["decision_ready"] and actions != [original]:
+                    return "other_actions_available"
+                pending = player.get("pending_cards")
+                settling = state.get("animating") is not False or type(pending) is not int or pending != 0
+            if (state["decision_id"] and player.get("hand_ready") is True and not settling
+                    and receipt["effect_status"] == "observed"):
                 if check_action(actions, next_play):
                     return "action_not_offered"
                 current = find_action(actions, next_play)
@@ -768,7 +812,7 @@ class CompanionBridge:
                 # decision each time. Other battle animations need not finish.
                 return None
             if time.monotonic() >= deadline:
-                return "next_card_timeout"
+                return "turn_not_settled" if settling else "next_card_timeout"
             await asyncio.sleep(0.012)
             self.refresh()
 
@@ -898,8 +942,12 @@ class CompanionBridge:
 
         # Do not repeat a rejected step. Only wait for the next usable frame.
         followup = {}
-        if not reason or reason == "selection_required" or receipts[-1]["status"] in ("stale", "rejected"):
-            followup = await self._followup(prior, kind, wait_ms)
+        if reason == "turn_not_settled":
+            followup.update(settling=True, next="wait")
+        elif not reason or reason == "selection_required" or receipts[-1]["status"] in ("stale", "rejected"):
+            # A rejected finish leaves this round open. Look for its next choice.
+            followup_kind = receipts[-2]["kind"] if reason and kind == "end_turn" and len(receipts) > 1 else kind
+            followup = await self._followup(prior, followup_kind, wait_ms)
         if len(receipts) == i + 1 and kind in PLAYS and receipt["status"] == "submitted":
             self._observe_card(prior, before, receipt["instance_id"], receipt)
             if not reason and self.state.get("selection"):

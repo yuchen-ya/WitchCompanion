@@ -44,18 +44,26 @@ static void CopyMcpSetup(DirectoryInfo directory)
 {
     string project = Path.Combine(directory.FullName, "Steam 中文 目录");
     string root = Path.Combine(project, "build", "native");
-    string prompt = McpLink.PartyPrompt(root, [3, 1]);
+    string prompt = McpLink.StartupPrompt(root, 3, 1);
     var servers = (JObject)JObject.Parse(prompt.Split(Environment.NewLine).Last())["mcpServers"]!;
-    Require(servers.Count == 2 && servers["witch_ai2"] == null, "Included an absent guest");
+    Require(servers.Count == 2 && servers["witch_ai2"] == null && prompt.Contains("独立智能体"),
+        "Party startup must assign independent agents to the selected guests only");
     foreach (int number in new[] { 1, 3 })
     {
         var server = servers[$"witch_ai{number}"]!;
-        var single = JObject.Parse(McpLink.StdioConfig(root, number))["mcpServers"]!;
+        string config = McpLink.StdioConfig(root, number);
+        string startup = McpLink.StartupPrompt(root, number);
+        Require(startup.Contains("get_state") && !startup.Contains("独立智能体") &&
+            startup.EndsWith(Environment.NewLine + config, StringComparison.Ordinal),
+            "Single-seat startup must assign the agent directly and include its importable stdio config");
+        string play = McpLink.PlayPrompt(number);
+        Require(play.Contains($"ai{number}") && play.Contains("get_state") && !play.Contains("mcpServers"),
+            "A manually connected agent needs its own play instructions without server configuration");
+        var single = JObject.Parse(config)["mcpServers"]!;
         Require(JToken.DeepEquals(single[$"witch_ai{number}"], server) && single.Count() == 1 &&
             server.Value<string>("command") == "uv" && server["args"]!.Values<string>().SequenceEqual(
                 new[] { "run", "--python", "3.12", "--script", Path.Combine(project, "scripts", "companion_mcp.py"),
-                    "--session", Path.Combine(root, "session", $"ai{number}") }) &&
-            McpLink.Prompt(number).Contains($"ai{number}"), "Wrong seat or MCP launch arguments");
+                    "--session", Path.Combine(root, "session", $"ai{number}") }), "Wrong seat or MCP launch arguments");
     }
     Console.WriteLine("Per-seat and full-party MCP clipboard data passed");
 }
@@ -173,7 +181,7 @@ static void NativeParty(DirectoryInfo root)
             && (bool)snapshot["manual"]! && !(bool)snapshot["debug_control"]!, "Wrong host identity or control");
         slot.Files.Publish("command", new JObject
         {
-            ["kind"] = "claim_seat", ["run_id"] = run, ["client_id"] = slot.Id,
+            ["kind"] = "claim_seat", ["mcp_protocol"] = "act/2", ["run_id"] = run, ["client_id"] = slot.Id,
             ["request_id"] = "claim", ["expires_ms"] = SessionFiles.Now + 4000
         });
     }
@@ -321,7 +329,14 @@ static void RunTests(SessionFiles files, string root)
     OfferCard(1, "m1", "m2");
     Frame();
     Require(!State()["actions"]!.HasValues, "Unclaimed seat exposed actions");
-    Send(Command("claim_seat"), "ok", 0.016f);
+    Send(Command("claim_seat"), "rejected", 0.016f);
+    Require((string?)files.Read("ack")!["reason"] == "restart_mcp_and_refresh_tools" &&
+        State().Value<bool>("outdated_mcp") && State()["owner"]!.Type == JTokenType.Null,
+        "An old MCP process must leave the seat free and request a restart");
+    var claim = Command("claim_seat");
+    claim["mcp_protocol"] = "act/2";
+    Send(claim, "ok", 0.016f);
+    Require(State()["outdated_mcp"] == null, "A fresh MCP claim did not clear the restart warning");
     var activeDecision = State()["decision_id"];
     foreach (var query in new[] { "get_piles", "get_teammates" })
     {
@@ -492,6 +507,15 @@ static void RunTests(SessionFiles files, string root)
     Require(State()["selection"] == null && (string?)State()["actions"]!.Single()["kind"] == "play_card",
         "A native readiness signal waited for the regular poll");
 
+    Battle.Offers = new JArray(new JObject { ["kind"] = "end_turn" });
+    Frame();
+    var finishTurn = Command("end_turn");
+    driver.Fight.Animating = true;
+    Send(finishTurn, "stale");
+    Require(Battle.Plays.All(p => (string?)p["kind"] != "end_turn"),
+        "Ended the turn after a new animation began in transit");
+    driver.Fight.Animating = false;
+
     Battle.Fighting = false;
     Frame();
     var archived = files.Read("battle-1-companion");
@@ -596,6 +620,7 @@ static void HostDebug(SessionFiles files, string root)
     {
         var request = data ?? new JObject();
         request["kind"] = kind;
+        if (kind == "claim_seat") request["mcp_protocol"] = "act/2";
         request["client_id"] = "test-host";
         request["request_id"] = Guid.NewGuid().ToString("N");
         request["run_id"] = run;

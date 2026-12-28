@@ -11,6 +11,10 @@
   "round": 2,
   "stage": "player",
   "animating": false,
+  "status_fields": {
+    "units": ["name", "stacks"],
+    "definitions": ["id", "type", "rarity"]
+  },
   "self": {
     "action_ready": true,
     "resurrecting": false,
@@ -29,7 +33,8 @@
     "hand_ready": true,
     "statuses": [],
     "id": "p2",
-    "hand_count": 2,
+    "hand_count": 3,
+    "pending_cards": 0,
     "skills_count": 2
   },
   "actions": {
@@ -55,6 +60,11 @@
         ],
         "slot": 2,
         "id": "card_1"
+      },
+      {
+        "ref": "c3",
+        "slot": 3,
+        "same_as": "c2"
       }
     ],
     "use_skill": [
@@ -88,10 +98,7 @@
       "max_hp": 40,
       "shield": 0,
       "statuses": [
-        {
-          "stacks": 2,
-          "name": "毒素"
-        }
+        ["毒素", 2]
       ],
       "visible_intents": [
         {
@@ -172,11 +179,7 @@
     }
   ],
   "statuses": {
-    "毒素": {
-      "id": "buff_toxin",
-      "type": "负面",
-      "rarity": 1
-    }
+    "毒素": ["buff_toxin", "负面", 1]
   },
   "example_only": true,
   "seat_available": false,

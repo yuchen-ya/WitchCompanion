@@ -1,10 +1,12 @@
-# 0.7.0 的 MCP 决策与回放
+# 0.8.0 的 MCP 决策与回放
 
 [交互与权限](design.md) · [完整模拟快照](example-state.json) · [离线回放](#replay) · [实测记录](playtest.md)
 
 ## 迁移客户端
 
-刷新工具列表。`act(decision_id, steps)` 取代 `submit_action` 和 `submit_cards`。stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是无缩进 JSON，解析后与 `structuredContent` 相同，读取一份即可。
+将游戏端和 MCP 一起更新，重启各席 stdio 服务并刷新工具列表。应看到 `act(decision_id, steps)`，描述里包含末步 `end_turn`。只看到 `submit_action`、`submit_cards`，或领席返回 `restart_mcp_and_refresh_tools` 时，停止领席，重启旧进程。0.7.0 也提供 `act`，但无法通过新版的领席检查。
+
+stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是无缩进 JSON，解析后与 `structuredContent` 相同，读取一份即可。自定义客户端请更新下方的状态数组和相同牌面解析。
 
 从 `get_state()` 开始。每次行动和等待的返回都能独立说明当前决策。`status` 说明上一次结果，`next` 指示现在能做什么，二者分开判断。
 
@@ -15,6 +17,8 @@
 | `wait` | 把 `revision` 作为 `wait_for_change` 的 `after_revision`，可加 `until_decision=true`。短时缺快照或 `settling=true` 时禁止重发。 |
 | `verify` | 用 `get_state()` 看 `verification` 中的请求、实例和证据。核实前禁止再次提交，无法判断时请真人核查。 |
 | `stop` | 停止操作，报告断开、接管、换局或其他原因。 |
+
+已配对后，任一方快照满 5 秒失效、任一方明确断开连接或本席收到当前会话的退出标记时，等待返回 `next=stop`、`reason=disconnected`，即使 `after_revision` 未变也不等到超时。判断期限从各自最后一次写入计算。期限内短暂读不到文件仍按 `snapshot_status=unavailable` 等待恢复。
 
 `actions` 按操作分组。`actions.other` 是可直接用作 `ref` 的按钮名列表。带参数或详情的操作放在相应分组，每行都有 `ref`。单步也是列表。以[示例](example-state.json)中第二张法杖敲头为例，参数如下。
 
@@ -34,11 +38,14 @@
 `self` 是本席。按目标值匹配 `self`、`allies` 和 `enemies` 中的 `id`，若同一单位还给出 `instance_id` 则用后者。只有同一实例的全部重叠字段一致时，才将对端概况并入友军并标 `host=true` 或 `companion=true`。存在差异时，对端仍以独立同名字段提供，点击目标以本地单位为准。
 
 - `actions.play_card`、`actions.use_skill` 和 `actions.overclock` 分别使用 `c1`、`s1`、`o1` 等短号。唯一匹配的手牌和技能直接附在动作旁，`slot` 是从 1 开始的原位置。`inactive.hand` 和 `inactive.skills` 无可提交短号。`self.hand_count=0` 表示已知空手，缺失或 `null` 表示未取得，`[]` 表示已知空集合。
+- `actions.play_card` 中，除 `ref` 和 `slot` 外完全相同的候选用 `same_as` 引用本帧首次出现的完整行。以[示例](example-state.json)为例，`c3` 借用 `c2` 的费用、效果和目标，选第三张时仍提交 `{"ref":"c3","target":"m1"}`。同名或同定义不足以合并。
 - 操作行的 `id` 是定义编号，`effect` 为现场卡面。`cost` 是预计扣费，`required_power` 是魔能门槛，与扣费相等时省略。`null` 表示未知，0 表示已知零值。核对 `cooldown`、`popularity_cost`、`face`、`seal`、`play_blocked_reason` 等额外限制。超频不打出这张牌，可能致死，须单独明确指定。
-- 单位的 `statuses` 列出名称、层数、可见上限 `cap` 与回合衰减 `decay`，受击和使用衰减分别看 `reduce_per_attacked`、`reduce_per_use`。同帧顶层 `statuses` 按名称给出定义、类型、稀有度、效果公式及关联规则。同名不同定义按 `definition_id` 查表。缺少实时说明时不要把模板当作现场数值。
+- 战斗中单位的 `statuses` 是行数组，按本帧 `status_fields.units` 的列名读取。顶层 `statuses` 按名称索引，每个值按 `status_fields.definitions` 读取。同名不同定义按 `definition_id` 查表。列名只包含本帧出现的字段，缺失的中间值填 `null`，缺失的尾列省略。无对应行时省略该组列名。示例中 `["毒素",2]` 在 `["name","stacks"]` 下表示 2 层毒素。可见上限看 `cap`，衰减看 `decay`、`reduce_per_attacked` 和 `reduce_per_use`。缺少实时说明时不要把模板当作现场数值。
 - `recent_events` 从最近六条可见记录中去掉已匹配的提交回声和远端 `hit_display`。`damage`、`observed` 与 `visible_change` 分别是伤害证据、执行观察和可见净变化，不能相加。`status_changes` 按定义编号记录 [前, 后]，`null` 表示该侧没有此状态。完整历史保留原始事件和本席可见请求信息。
 
-战斗可组合本窗中的普通出牌和技能，共 1 至 8 步。下一步须等前一步对应的本席执行证据和新候选。出现选牌、目标消失、费用或牌面变化、失去行动权、生命中断或接管就停。结束回合、超频、选牌、重开同意各自单步提交。`Deck` 插入选牌可独立于手牌就绪，按 `selection_cards` 和当前选择范围操作。战斗中不显示已装备遗物和手牌上火漆本身的实例号，保留定义、份数和顺序。原始构筑实例用 `get_build(details=true)` 核对。
+战斗可组合本窗中的普通出牌和技能，共 1 至 8 步。下一步须等前一步对应的本席执行证据和新候选。出现选牌、目标消失、费用或牌面变化、失去行动权、生命中断或接管就停。超频、选牌、重开同意各自单步提交。`Deck` 插入选牌可独立于手牌就绪，按 `selection_cards` 和当前选择范围操作。战斗中不显示已装备遗物和手牌上火漆本身的实例号，保留定义、份数和顺序。原始构筑实例用 `get_build(details=true)` 核对。
+
+单独提交 `end_turn` 可以主动结束回合。若当前窗口已提供 `end_turn`，也可把它作为最后一步明确追加到连牌中，计入 8 步。例如 `[{"ref":"s1"},{"ref":"c2","target":"m1"},{"ref":"end_turn"}]`。前序操作必须均有对应执行证据，仍在本席同一回合，且手牌就绪、待抽为 0、动画完毕、只剩结束回合才会提交。出现其他合法候选时返回 `partial` 和 `other_actions_available`，末步仍在 `not_attempted`。结算超出步骤间等待时间时，按 `next` 继续，不自动补交。
 
 `receipts` 列出尝试过的步骤，保留请求编号、结果和已取得的证据。`submitted_count` 是已提交数，`observed_count` 是已观察数。`stopped_at` 标记中断位置，`not_attempted` 是未发送的步骤。看到 `partial` 不要从头重放。若本次 `next=act`，按新窗口重新决策。已提交的卡牌可能仍在演出，`effect_status=unknown` 不证明没有生效。默认等待和 `wait_ms=0` 的区别见[交互设计](design.md#减少重复读取)。
 
@@ -77,6 +84,20 @@
 | `get_build` | 当前构筑、启用包和说明。普通同类牌及祝福计数，铭刻等特殊实例保留 | `details=true` 展开当前和开局构筑、逐项实例 |
 | `get_history` | 按回合和席位列提交、执行和焚毁数，附战果、中断和未匹配提交 | `details=true` 查原文，`battle_number`、`round` 筛选，`source` 和 `seq` 定位 |
 | `lookup_game`、`get_definitions` | 宽搜命中摘要，精确 ID 查规则或批查定义 | `details=true` 展开包内清单、行动池与 `related_terms` |
+
+<a id="replay-080"></a>
+
+## 0.8.0 战斗返回对照
+
+用另一局 Antigravity 记录中被保存并回读的 7 个战斗返回（步骤 36、41、46、51、56、64、69），按原顺序离线重放。沿用下节的 `o200k_base` 和 MCP SDK 计量，文本和结构化两列是同一份正文。没有把可能省掉的客户端回读算进表中。
+
+| 格式 | 正文总字节 | 最大字节 | 文本 token | 结构化 token | SDK token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 实录旧接口 | 85,995 | 13,130 | 28,028 | 28,028 | 57,204 |
+| 0.7.0 回放 | 51,212 | 7,792 | 17,024 | 17,024 | 35,068 |
+| 0.8.0 回放 | 45,289 | 6,894 | 15,223 | 15,223 | 31,566 |
+
+新版单帧 6,197～6,894 字节。按各自的 `slot`、`ref` 和本帧字段核对 33 个出牌、14 个技能、7 个结束回合候选及单位状态，无需追加 `get_state` 或 `get_definitions`。客户端实际落盘阈值、模型决策和整局耗时未做在线复测。
 
 <a id="replay"></a>
 

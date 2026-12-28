@@ -43,6 +43,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
     private long peerUntil;
     private long leaseUntil;
     private bool receivedHeartbeat;
+    private bool outdatedMcp;
     private bool commandWakeBlocked;
     private float pollAt;
     private float publishAt;
@@ -342,11 +343,17 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             }
         }
         if (ready)
+        {
+            // Invalidate a conditional end-turn if another draw or animation began in transit.
+            bool settling = inBattle && actions.Count == 1 && (string?)actions[0]["kind"] == "end_turn" &&
+                (state.Value<bool>("animating") || !player.Value<bool>("hand_ready") || player.Value<int>("pending_cards") != 0);
             decision.Refresh($"{run}/{battleNumber}/{state["phase"]}/{state["round"]}/{state["stage"]}/{battle.HealthInterruption}/" +
-                state["after_blessing_cards"]?.ToString(Formatting.None), actions);
+                (settling ? "settling" : state["after_blessing_cards"]?.ToString(Formatting.None)), actions);
+        }
         state["actions"] = actions;
         state["decision_id"] = ready ? decision.Id : null;
         state["owner"] = owner;
+        if (outdatedMcp) state["outdated_mcp"] = true;
         state["manual"] = manual;
         if (settlementRun == run) state["settlement_ready"] = true;
         return state;
@@ -375,6 +382,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
     {
         decision.Clear();
         owner = null;
+        outdatedMcp = false;
         pendingChat = null;
     }
 
@@ -399,6 +407,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             cmd["expires_ms"]?.Type != JTokenType.Integer || cmd["run_id"]?.Type != JTokenType.String ||
             cmd.Properties().Any(p => p.Name is not ("request_id" or "client_id" or "kind" or "run_id" or
                 "expires_ms" or "decision_id" or "instance_id" or "instance_ids" or "price" or "target_id" or "text")
+                && !(p.Name == "mcp_protocol" && (string?)cmd["kind"] == "claim_seat")
                 && !(socialKind != null && p.Name is "in_battle" or "battle_number")))
             return Receipt(id, "rejected");
 
@@ -436,6 +445,9 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         }
         if (kind == "claim_seat" && owner == null)
         {
+            // A stdio process can outlive an update to the scripts on disk.
+            outdatedMcp = !JToken.DeepEquals(cmd["mcp_protocol"], "act/2");
+            if (outdatedMcp) return Receipt(id, "rejected", "restart_mcp_and_refresh_tools");
             owner = client;
             receivedHeartbeat = false;
             leaseUntil = SessionFiles.Now + SessionFiles.LifetimeMs;

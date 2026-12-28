@@ -28,7 +28,7 @@ You host the game, play your own character and choose the route and encounters. 
 
 We recommend subscribing on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483). You can also [install from source](#install-from-source). Enable only one installation at a time.
 
-**Upgrading to 0.7.0?** Agents can plan several plays, deck moves or reward claims at once. If a new choice comes up, the agent gets a receipt showing which steps were submitted and which were skipped. After the update, click **只准备，稍后手动添加** in the host lobby to refresh setup. Add teammates using their original profile numbers and [reconnect each agent](docs/workshop-install.md#upgrade). Custom MCP clients must refresh their tool list and use [`act(decision_id, steps)`](docs/mcp-context-plan.md).
+**Upgrading to 0.8.0?** Starter prompts include local stdio settings. Combat responses are smaller, and agents can request a conditional end of turn after a sequence of plays. Save, exit and stop the old MCP servers. After the update, click **只准备，稍后手动添加** in the host lobby, add the original profiles, [restart each server and refresh its tools](docs/workshop-install.md#upgrade). Custom clients need to [read status arrays and shared card details](docs/mcp-context-plan.md).
 
 ## Host your first game
 
@@ -48,11 +48,11 @@ The mod's buttons, starter prompts and game reference text are in Simplified Chi
 
 ### Connect agents from the management panel
 
-| Your client supports | What to do |
-| --- | --- |
-| Local Streamable HTTP | Click **复制 MCP 地址** (copy MCP URL). Wait for the copy confirmation, then add the URL as an MCP server in your client. Click **复制启动提示词** (copy starter prompt) on the same row and send the prompt to that agent. |
-| Local stdio | Click **复制 stdio** and import the `mcpServers` configuration into your client. Click **复制启动提示词** on the same row and send the prompt to that agent. |
-| Multiple independent agents | Wait for all teammates to join, then click **复制全队开局指令** (copy party instructions). Send the result to the coordinating client. It includes each seat's stdio configuration. Assign each agent only its own server. |
+If your client can start a local stdio MCP server from a chat message, click **复制启动提示词** (copy starter prompt) and send the entire message to the agent. It includes the seat's configuration and local file paths.
+
+With multiple teammates, use **复制本席提示词** (copy this seat's prompt) for each agent. If your client can assign independent agents, you can instead wait for everyone to join, click **复制全队提示词** (copy party prompt) and send it to the coordinator. Each agent should connect only to its own server.
+
+For manual setup, click **手动配置** on the seat's row. Use **复制 MCP 地址** to add a local Streamable HTTP server or **复制 stdio** to import the `mcpServers` configuration. Once connected, click **仅复制提示词** (copy prompt only) and send it to that agent.
 
 **Keep the MCP URL private.** The `127.0.0.1` URL contains a temporary token and expires when the seat leaves. **在线** (online) means the agent has claimed the seat. Once your teammates finish choosing classes and card packs and mark themselves ready, you can start the run.
 
@@ -70,6 +70,7 @@ The supported setup is **one human Steam host with one to three local AI teammat
 
 | Windows · Steam Build `27595138` | Test coverage |
 | --- | --- |
+| [0.8.0 offline replay](docs/mcp-context-plan.md#replay-080) | Seven combat responses previously saved to disk now fit in 6,197–6,894 bytes each. We verified all 54 offers. We have yet to measure a full run with this version. |
 | [0.7.0 isolated pair](docs/playtest.md#pair-070) | We tested resuming a save, combat, rewards, trades and deck changes. The first party lost on floor 24. We stopped the second test on the same floor. A complete run remains unverified for this version. |
 | [0.7.0 log replay](docs/mcp-context-plan.md#replay) | We checked 118 offers across 16 combat responses. With the same calls, the combined response bodies dropped from 58,956 to 35,747 tokens. Actual cost depends on the model and number of calls. |
 | [0.6.0 offline tests](docs/mcp-context-plan.md#离线测量) | The C# contracts, stdio, local HTTP and knowledge tests passed. We used simulated snapshots for both seats. A full in-game run remains untested on this version. |

@@ -242,8 +242,10 @@ def cli_state_ids(state):
                     yield intent["id"]
     statuses = state.get("statuses")
     if isinstance(statuses, dict):
+        columns = state.get("status_fields", {}).get("definitions")
+        id_column = columns.index("id") if columns else "id"
         for rule in statuses.values():
-            yield rule["id"]
+            yield rule[id_column]
 
 
 def main():

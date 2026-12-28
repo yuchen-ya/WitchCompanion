@@ -76,6 +76,7 @@ namespace WitchCompanion
         internal static List<JObject> Plays = new();
         internal static bool Waiting;
         internal bool NeedsRefresh { get; set; }
+        internal bool Animating { get; set; }
         internal string? Selection { get; set; }
         internal bool Joining => Waiting;
         internal bool Active => Fighting || Waiting;
@@ -93,6 +94,9 @@ namespace WitchCompanion
         internal void Capture(JObject state, JObject player, JArray actions)
         {
             NeedsRefresh = false;
+            state["animating"] = Animating;
+            player["hand_ready"] = true;
+            player["pending_cards"] = 0;
             if (Selection != null) state["selection"] = Selection;
             if (!Joining) actions.Merge(Offers);
         }

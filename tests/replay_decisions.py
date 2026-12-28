@@ -142,6 +142,10 @@ def validate(state, view):
             if kind == "other":
                 visible[item] = {"kind": item}
             else:
+                if "same_as" in item:
+                    original = visible[item["same_as"]]
+                    assert original["kind"] == kind == "play_card" and "same_as" not in original
+                    item = original | item
                 visible[item["ref"]] = {"kind": kind} | item
     assert len(visible) == len(refs) == len(state["actions"])
     for ref, offer in refs.items():
@@ -159,19 +163,28 @@ def validate(state, view):
                 assert row.get("required_power", row["cost"]) == offer["required_power"]
     if not state.get("in_battle"):
         return
+    fields = view.get("status_fields", {})
+    rules = {label: dict(zip(fields["definitions"], row)) for label, row in view.get("statuses", {}).items()}
+    rules_by_id = {rule["id"]: rule for rule in rules.values()}
     units = [player, *state["enemies"], *state["allies"]]
     for unit, current in zip(units, [view["self"], *view["enemies"], *view["allies"]], strict=True):
         assert unit["instance_id"] == current["id"]
         for key in ("hp", "max_hp", "shield", "power"):
             if key in unit:
                 assert current[key] == unit[key]
-        for status, item in zip(unit["statuses"], current["statuses"], strict=True):
+        for status, values in zip(unit["statuses"], current["statuses"], strict=True):
             key = status["definition_id"]
-            rule = view["statuses"][item["name"]]
+            item = dict(zip(fields["units"], values))
+            rule = rules_by_id[item["definition_id"]] if item.get("definition_id") else rules[item["name"]]
             assert rule["id"] == key and rule["type"] == INDEX[key]["Type"]
             assert str(rule["rarity"]) == str(INDEX[key]["Rarity"])
+            assert rule.get("effect") == INDEX[key].get("Description")
+            assert rule.get("rules") == INDEX[key].get("related_rules")
+            assert item["name"] == status.get("name", INDEX[key]["name"])
             assert item["stacks"] == status["stacks"] and item.get("decay") == status.get("reduce_per_turn")
             assert item.get("cap", rule.get("cap")) == status.get("upper_bound")
+            for field in ("reduce_per_attacked", "reduce_per_use", "overmagic", "spell_chain", "next_spells"):
+                assert item.get(field) == status.get(field)
 
 
 def translate(state, args):

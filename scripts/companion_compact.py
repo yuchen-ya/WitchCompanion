@@ -267,6 +267,22 @@ def _merge_ally(view, other):
     del view[other]
 
 
+def _share_card_faces(cards):
+    """Keep every offer and slot. Only the first identical face carries its details."""
+    seen = defaultdict(list)
+    for index, card in enumerate(cards):
+        if "slot" not in card or "id" not in card:
+            continue
+        face = {k: v for k, v in card.items() if k not in ("ref", "slot")}
+        copies = seen[card["id"]]
+        for ref, previous in copies:
+            if face == previous:
+                cards[index] = dict(ref=card["ref"], slot=card["slot"], same_as=ref)
+                break
+        else:
+            copies.append((card["ref"], face))
+
+
 def _units(view, definitions):
     other = "host" if view["seat"] == "companion" else "companion"
     _merge_ally(view, other)
@@ -333,6 +349,36 @@ def _units(view, definitions):
     for key in ("allies", "enemies"):
         if key in view:
             view[key] = [unit_row(unit) for unit in view[key]]
+
+
+def _status_fields(rows, preferred):
+    fields = dict.fromkeys(key for row in rows for key in row)
+    return [key for key in preferred if key in fields] + [key for key in fields if key not in preferred]
+
+
+def _status_values(row, fields):
+    values = [row.get(key) for key in fields]
+    while values and fields[len(values) - 1] not in row:
+        values.pop()
+    return values
+
+
+def _status_tables(view):
+    """Use the same columns across units. Leave event and history records untouched."""
+    units = [view["self"], view.get("host"), view.get("companion"), *view.get("allies", []),
+             *view.get("enemies", [])]
+    active = [unit for unit in units if unit and unit.get("statuses")]
+    headers = {}
+    if active:
+        rows = (row for unit in active for row in unit["statuses"])
+        fields = headers["units"] = _status_fields(rows, ("name", "stacks", "cap", "decay"))
+        for unit in active:
+            unit["statuses"] = [_status_values(row, fields) for row in unit["statuses"]]
+    if rules := view.get("statuses"):
+        fields = headers["definitions"] = _status_fields(rules.values(), ("id", "type", "rarity", "effect", "rules"))
+        view["statuses"] = {key: _status_values(row, fields) for key, row in rules.items()}
+    if headers:
+        view["status_fields"] = headers
 
 
 def _stacks(statuses):
@@ -513,6 +559,8 @@ def compact_snapshot(snapshot, *, detailed_lobby: bool) -> dict:
         for key in ("host_status", "companion_status", "host_updated_ms", "companion_updated_ms", "room_open"):
             view.pop(key, None)
     if view.get("in_battle"):
+        _status_tables(view)
+        _share_card_faces(view["actions"].get("play_card", []))
         for key in ("ack_ms", "followup_ms", "resumed_battles"):
             view.pop(key, None)
         if view["self"]:
@@ -529,7 +577,7 @@ def compact_snapshot(snapshot, *, detailed_lobby: bool) -> dict:
             view.pop("reason", None)
     first = ("next", "decision_id", "decision_ready", "revision", "seat", "connected", "synced", "seat_claimed",
              "phase", "round", "stage", "animating", "settling", "status", "reason", "verification", "receipts",
-             "submitted_count", "observed_count", "stopped_at", "not_attempted", "selection", "self", "actions",
+             "submitted_count", "observed_count", "stopped_at", "not_attempted", "selection", "status_fields", "self", "actions",
              "inactive", "selection_cards", "card_reward", "enemies", "allies", "recent_events", "statuses")
     return {k: view[k] for k in first if k in view} | view
 
