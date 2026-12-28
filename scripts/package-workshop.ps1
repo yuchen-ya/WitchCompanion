@@ -20,7 +20,7 @@ $mod = Join-Path $release 'WitchCompanion'
 $setupLib = Join-Path $mod 'Setup/lib'
 New-Item -Path "$mod/Scripts", "$mod/Setup/scripts", "$mod/Setup/docs", $setupLib -ItemType Directory | Out-Null
 Copy-Item -LiteralPath "$package/ModConfig.json", "$package/Icon.png" -Destination $mod
-Copy-Item -LiteralPath "$project/LICENSE" -Destination $mod
+Copy-Item -LiteralPath "$project/LICENSE", "$project/AGENT_SETUP.md" -Destination $mod
 Copy-Item -LiteralPath "$package/Scripts/Entry.dll" -Destination "$mod/Scripts"
 Copy-Item -LiteralPath "$project/docs/rules.md" -Destination "$mod/Setup/docs"
 foreach ($file in 'start-local.ps1', 'isolate_player.py', 'extract_game_tables.py', 'companion_mcp.py',

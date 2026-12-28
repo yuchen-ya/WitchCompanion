@@ -26,7 +26,11 @@
   <em>点击动图查看原图</em>
 </p>
 
-推荐订阅 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483)，也可[从源码安装](#使用自己的存档)。请只启用其中一个版本。
+推荐订阅 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483)。订阅包自带 Mod 和 MCP 脚本。下载后，把下面这句话发给能访问本机文件的 Agent，也可以直接发给它 [AGENT_SETUP.md](AGENT_SETUP.md)。
+
+> 我已订阅 WitchCompanion。请读取 Steam 库里的 `steamapps\workshop\content\3709430\3864254483\AGENT_SETUP.md`，只补缺少的运行环境，告诉我下一步点哪里。
+
+如果选择[从源码安装](#使用自己的存档)，请勿同时启用工坊版。
 
 **升级到 0.8.0**　大厅可一次复制提示词和配置。战斗返回更短，连牌可以附条件结束回合。请保存退出，停止旧的 MCP 服务。更新后在房主大厅点「只准备，稍后手动添加」，按原档案编号加回队友，[重启对应服务并刷新工具列表](docs/workshop-install.md#upgrade)。自定义客户端需按[新版协议](docs/mcp-context-plan.md)解析状态数组和重复牌面。
 

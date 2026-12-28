@@ -26,7 +26,11 @@ You host the game, play your own character and choose the route and encounters. 
   <em>Click a preview to view the full animation</em>
 </p>
 
-We recommend subscribing on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483). You can also [install from source](#install-from-source). Enable only one installation at a time.
+Subscribe on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483). Steam downloads the mod, MCP scripts and [AGENT_SETUP.md](AGENT_SETUP.md). Once the download finishes, send this to an agent with access to your PC.
+
+> I subscribed to WitchCompanion. Read `steamapps\workshop\content\3709430\3864254483\AGENT_SETUP.md` in my Steam library, install only missing prerequisites and tell me what to click next.
+
+If you [install from source](#install-from-source), keep the Workshop copy disabled.
 
 **Upgrading to 0.8.0?** Starter prompts include local stdio settings. Combat responses are smaller, and agents can request a conditional end of turn after a sequence of plays. Save, exit and stop the old MCP servers. After the update, click **只准备，稍后手动添加** in the host lobby, add the original profiles, [restart each server and refresh its tools](docs/workshop-install.md#upgrade). Custom clients need to [read status arrays and shared card details](docs/mcp-context-plan.md).
 

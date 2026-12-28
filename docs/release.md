@@ -26,11 +26,11 @@
 ./scripts/package-workshop.ps1 -GameDirectory $game
 ```
 
-脚本从 `ModConfig.json` 读取 `ModVersion`，每次新建 `build/workshop/版本-时间戳/`。它会编译和打包，不部署到游戏，也不上传。0.8.0 的上传目录应有 **16 个文件**，其中 `Setup/scripts/` 下有 8 个脚本，包含 `companion_compact.py`。
+脚本从 `ModConfig.json` 读取 `ModVersion`，每次新建 `build/workshop/版本-时间戳/`。它会编译和打包，不部署到游戏，也不上传。含 [Agent 接入指南](../AGENT_SETUP.md) 的上传目录应有 **17 个文件**，其中 `Setup/scripts/` 下有 8 个脚本，包含 `companion_compact.py`。
 
 | 产物 | 用法 |
 | --- | --- |
-| `WitchCompanion/` | 上传器选择此目录。根目录有配置、图标、安装说明和项目许可，`Scripts/` 内是 `Entry.dll`，`Setup/` 内是运行脚本、规则、Mono.Cecil 和它的许可。 |
+| `WitchCompanion/` | 上传器选择此目录。根目录有配置、图标、`安装说明.md`、`AGENT_SETUP.md` 和项目许可，`Scripts/` 内是 `Entry.dll`，`Setup/` 内是运行脚本、规则、Mono.Cecil 和它的许可。 |
 | `创意工坊正文.txt` | 将其中的 BBCode 粘贴到作品描述。该文件留在上传目录外。 |
 | [工坊封面](assets/steam-cover.jpg)与六张动图 | 中英文首页按工坊顺序展示[大厅](assets/01-lobby.gif)、[发牌](assets/02-deal.gif)、[连出](assets/03-combo.gif)、[攻击](assets/04-attack.gif)、[终结](assets/05-finisher.gif)、[交谈](assets/06-chat.gif)。替换前核对昵称、私人聊天、临时连接地址及账号信息。 |
 
