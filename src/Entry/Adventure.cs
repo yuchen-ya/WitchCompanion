@@ -21,7 +21,7 @@ namespace WitchCompanion;
 internal sealed partial class Adventure
 {
     private const int RelicSlots = 6;
-    private readonly Dictionary<(string, string?), Func<JObject, bool>> bindings = new();
+    private readonly Dictionary<(string, string?), Func<JObject, string>> bindings = new();
     private JArray offers = null!;
     private GameObject? purchaseDialog;
     private DeckUI? enchantSelector;
@@ -57,6 +57,8 @@ internal sealed partial class Adventure
         config.AddMethodHookBefore(typeof(MapManager), nameof(MapManager.TryChange), _ =>
             transitions.TryChange(Open<BattleRewardsUI>() != null));
         config.AddMethodHookBefore(typeof(CurtainTurnUI), nameof(CurtainTurnUI.Play), _ => ClearWait());
+        config.AddMethodHookBefore(typeof(ShopUI), nameof(ShopUI.OnDestroy), context =>
+            TradeRules.DetachClosingShop(RoleTable.Instance, (ShopUI)context.Target));
     }
 
     internal void ClearWait() => transitions.Clear();
@@ -75,13 +77,16 @@ internal sealed partial class Adventure
     }
 
     private void Offer(string kind, Action perform, JObject? details = null, Func<bool>? accepted = null)
-        => Bind(kind, details ?? new JObject(), _ =>
+        => BindResult(kind, details ?? new JObject(), _ =>
         {
             perform();
-            return accepted == null || accepted();
+            return accepted == null || accepted() ? "submitted" : "unconfirmed";
         });
 
     private void Bind(string kind, JObject details, Func<JObject, bool> perform)
+        => BindResult(kind, details, command => perform(command) ? "submitted" : "unconfirmed");
+
+    private void BindResult(string kind, JObject details, Func<JObject, string> perform)
     {
         details["kind"] = kind;
         var key = (kind, (string?)details["instance_id"]);
@@ -673,19 +678,12 @@ internal sealed partial class Adventure
             if (slot.shop != shop || !slot.isActiveAndEnabled || !slot.canClick || slot.isDrag ||
                 slot.ItemType != "Card" || card == null) continue;
 
-            // CanSell writes ifEquipped, which can be stale after moving a card.
-            // TrySell credits the player even if neither removal succeeds.
+            // CanSell writes ifEquipped. Read the actual zone without mutating it.
             bool active = role.cardList.Contains(card);
             if (active ? role.cardList.Count <= role.CardBottomCount : !role.UnCardList.Contains(card)) continue;
-            if (CanRemoveCard(card, slotMode)) OfferCardSale(slot, role, card, active, slot.TrySell);
+            if (TradeRules.CanRemoveCard(card, slotMode, selling: true))
+                OfferCardSale(slot, role, card, active, slot.TrySell);
         }
-    }
-
-    private static bool CanRemoveCard(DataConfig card, bool slotMode)
-    {
-        string tags = card.Vars["Tag"];
-        return !tags.Contains("Eternal") &&
-            (!slotMode || !tags.Contains("Curse") && card.data.GetValueOrDefault("Type", "") != "诅咒");
     }
 
     private static JObject CardRemoval(RoleTable role, DataConfig card, bool equipped)
@@ -697,20 +695,13 @@ internal sealed partial class Adventure
         return item;
     }
 
-    private static void SalePrice(JObject offer, RoleTable role, int basePrice)
-    {
-        // The context menu includes Lucky. The native Money setter only applies MoneyMultiplier.
-        offer["price"] = (int)(basePrice * role.MoneyCal);
-        offer["expected_gain"] = AdventureTransitions.ExpectedGain(basePrice, role.MoneyMultiplier, role.Money);
-    }
-
     private static bool CardRemoved(RoleTable role, DataConfig card) =>
         !role.cardList.Contains(card) && !role.UnCardList.Contains(card);
 
     private void OfferCardSale(Item slot, RoleTable role, DataConfig card, bool equipped, Action sell)
     {
         var item = CardRemoval(role, card, equipped);
-        SalePrice(item, role, 20 * int.Parse(card.data.GetValueOrDefault("Rarity", "1")));
+        TradeRules.QuoteCard(item, role, card);
         int balance = (int)role.Money + (int)item["expected_gain"]!;
         Offer("sell_card", () =>
         {
@@ -754,10 +745,10 @@ internal sealed partial class Adventure
             int price = card.DestroyCost;
             string? removeBlock = null;
             if (minimum) removeBlock = "deck_min";
-            else if (!CanRemoveCard(data, slotMode)) removeBlock = "protected";
+            else if (!TradeRules.CanRemoveCard(data, slotMode, selling)) removeBlock = "protected";
             else if (!selling && price < 0) removeBlock = "invalid_price";
             else if (!selling && money < price) removeBlock = "insufficient_money";
-            else if (data.data["Type"] == "诅咒" && role.VarsMap["Wisdom"] < (selling ? 20 : price))
+            else if (data.data.GetValueOrDefault("Type", "") == "诅咒" && role.VarsMap["Wisdom"] < (selling ? 20 : price))
                 removeBlock = "insufficient_wisdom";
 
             if (moveBlock != null || removeBlock != null)
@@ -786,19 +777,21 @@ internal sealed partial class Adventure
 
     // Opening a menu mutates UI state. Do so only for an explicit action and
     // match the exact localized button on the chosen instance.
-    private static bool SelectRelicOption(Item item, Action openMenu, string label)
+    private static string SelectRelicOption(Item item, Action openMenu, string label, Func<bool> accepted)
     {
         var menu = item.floatingWindow;
         openMenu();
-        var buttons = menu.transform.Find("content").GetComponentsInChildren<ButtonManager>()
+        var content = menu.transform.Find("content");
+        var buttons = content?.GetComponentsInChildren<ButtonManager>()
             .Where(button => Enabled(button) && button.buttonText == label).ToArray();
-        if (menu.showItem != item.transform || buttons.Length != 1)
+        if (menu.showItem != item.transform || buttons is not { Length: 1 })
         {
+            // No native click was sent. A fresh decision is safe even if the label changed.
             menu.Hide();
-            return false;
+            return "stale";
         }
         buttons[0].onClick.Invoke();
-        return true;
+        return accepted() ? "submitted" : "unconfirmed";
     }
 
     private void SellRelic(Item item, RoleTable role, string zone, Action openMenu)
@@ -808,13 +801,15 @@ internal sealed partial class Adventure
         var data = item.dataConfig;
         var option = BuildSnapshot.Definition(data);
         option["zone"] = zone;
-        SalePrice(option, role, 70 * rarity);
-        Bind("sell_relic", option, _ =>
+        TradeRules.QuoteRelic(option, role, rarity, safeBox: item is SafeBoxItem);
+        BindResult("sell_relic", option, _ =>
         {
             string label = "sell".Localize("Button") + "(" + (int)option["price"]! + ")";
-            if (!SelectRelicOption(item, openMenu, label)) return false;
-            relicChangeFrame = Time.frameCount;
-            return !role.relicList.Contains(data) && !role.WithoutArmedRelicList.Contains(data);
+            return SelectRelicOption(item, openMenu, label, () =>
+            {
+                relicChangeFrame = Time.frameCount;
+                return !role.relicList.Contains(data) && !role.WithoutArmedRelicList.Contains(data);
+            });
         });
     }
 
@@ -832,11 +827,9 @@ internal sealed partial class Adventure
             var option = BuildSnapshot.Definition(data);
             option["destination"] = "unequipped";
             option["text"] = "卸到个人备用区，重新装备需在营地操作";
-            Bind("unequip_relic", option, _ =>
-            {
-                if (!SelectRelicOption(item, item.ShowFloatingWindow, "Take off".Localize("Button"))) return false;
-                return role.WithoutArmedRelicList.Contains(data) && !role.relicList.Contains(data);
-            });
+            BindResult("unequip_relic", option, _ =>
+                SelectRelicOption(item, item.ShowFloatingWindow, "Take off".Localize("Button"),
+                    () => role.WithoutArmedRelicList.Contains(data) && !role.relicList.Contains(data)));
         }
     }
 
@@ -909,6 +902,6 @@ internal sealed partial class Adventure
         if (!bindings.TryGetValue(((string)command["kind"]!, (string?)command["instance_id"]), out var perform))
             return "stale";
         bindings.Clear();
-        return perform(command) ? "submitted" : "unconfirmed";
+        return perform(command);
     }
 }

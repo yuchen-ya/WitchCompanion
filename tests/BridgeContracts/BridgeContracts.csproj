@@ -13,6 +13,7 @@
     <Compile Include="../../src/Entry/WorkshopSetup.cs" />
     <Compile Include="../../src/Entry/AdventureJournal.cs" />
     <Compile Include="../../src/Entry/AdventureTransitions.cs" />
+    <Compile Include="../../src/Entry/TradeRules.cs" />
     <Compile Include="../../src/Entry/DecisionWindow.cs" />
     <Compile Include="../../src/Entry/CampRules.cs" />
     <Compile Include="../../src/Entry/CardPlayCost.cs" />

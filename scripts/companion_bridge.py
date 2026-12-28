@@ -1,6 +1,7 @@
 """Join the local snapshots and submit commands only to the seat bound at startup."""
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -325,6 +326,7 @@ class CompanionBridge:
         self.last_decision = None
         self.pending = None
         self.busy = asyncio.Lock()
+        self.screenshot_lock = asyncio.Lock()
         self.plan_lock = asyncio.Lock()
 
     def read_seat(self, seat):
@@ -557,6 +559,51 @@ class CompanionBridge:
                      current_build=player.get("current_build"), starting_build=player.get("starting_build"),
                      enabled_packs=self.state.get("enabled_packs"))
         return build if details else compact_build(build, self.index)
+
+    async def get_screenshot(self):
+        if self.seat != "companion":
+            return dict(status="rejected", reason="companion_only")
+        if self.screenshot_lock.locked():
+            return dict(status="rejected", reason="screenshot_pending")
+        async with self.screenshot_lock:
+            self.refresh()
+            return await self._request("get_screenshot", None)
+
+    async def _read_screenshot(self, command, inbox):
+        # Keep the original action receipt intact, especially during verify.
+        request_id = command["request_id"]
+        response = self.directory / f"screenshot-{request_id}.json"
+        session = self.session
+        try:
+            while time.time() * 1000 < command["expires_ms"]:
+                image, _ = read_json(response)
+                if not image:
+                    await asyncio.sleep(0.025)
+                    continue
+                self.refresh()
+                if (not self.state["connected"] or not self.state["seat_claimed"] or session != self.session
+                        or self.state.get("run_id") != command["run_id"] or self.client_id != command["client_id"]
+                        or image.get("request_id") != request_id):
+                    return dict(status="stale")
+                jpeg = image.get("jpeg")
+                if (image.get("status") != "ok" or not isinstance(jpeg, str)
+                        or any(type(image.get(k)) is not int or not 0 < image[k] <= 1600 for k in ("width", "height"))):
+                    return dict(status="unavailable")
+                try:
+                    data = base64.b64decode(jpeg, validate=True)
+                except ValueError:
+                    return dict(status="unavailable")
+                if not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9"):
+                    return dict(status="unavailable")
+                return dict(status="ok", width=image["width"], height=image["height"], jpeg=jpeg)
+            return dict(status="unavailable", reason="screenshot_timeout")
+        finally:
+            try:
+                response.unlink(missing_ok=True)
+                if read_json(inbox)[0].get("request_id") == request_id:
+                    inbox.unlink(missing_ok=True)
+            except OSError as error:
+                logging.warning("Cannot remove temporary screenshot files: %s", error)
 
     async def inspect_game(self, kind):
         # Read the original panels only on demand, without spending a decision.
@@ -993,7 +1040,7 @@ class CompanionBridge:
                 return dict(status="rejected", reason="battle")
             if not text.strip() or not text.isprintable() or len(text.encode("utf-16-le")) > 480:
                 return dict(status="rejected", reason="invalid_text")
-        elif kind != "release_seat" and kind not in INSPECTIONS:
+        elif kind not in ("release_seat", "get_screenshot") and kind not in INSPECTIONS:
             if not decision_id or decision_id != state["decision_id"]:
                 return dict(status="stale", reason="decision_closed")
             failure = check_action(state["actions"], dict(kind=kind, **params))
@@ -1006,11 +1053,10 @@ class CompanionBridge:
         command = dict(request_id=request_id, client_id=self.client_id, run_id=state["run_id"],
                        kind=kind, decision_id=decision_id, expires_ms=int((time.time() + ACK_SECONDS) * 1000),
                        **params)
-        # Independent single-entry inboxes. Neither social request owns a decision
-        # or waits for the game, the other inbox, or a host delivery receipt.
+        # Side channels never own a decision or touch the action receipt.
         social = kind in SOCIAL_REQUESTS
         try:
-            if social:
+            if social or kind == "get_screenshot":
                 command.update(battle_number=state.get("battle_number", 0), in_battle=state["in_battle"])
                 inbox = self.command.with_suffix(f".{kind}.json")
                 written = await asyncio.to_thread(publish, inbox, command, replace=False)
@@ -1030,6 +1076,8 @@ class CompanionBridge:
             return dict(request_id=request_id, status="unconfirmed", reason="command_io_error")
         if social:
             return dict(request_id=request_id, status="queued")
+        if kind == "get_screenshot":
+            return await self._read_screenshot(command, inbox)
         if decision_id:
             self.spent.add(decision_id)
         published = time.perf_counter()

@@ -1,5 +1,6 @@
 // Only replace the game and Unity. Commands, snapshots, decisions and receipts
 // pass through the shipping driver and its real file transport.
+using System.ComponentModel;
 using Newtonsoft.Json.Linq;
 using Witch.Mod;
 
@@ -7,6 +8,10 @@ namespace WitchCompanion
 {
     internal sealed partial class CompanionDriver
     {
+        private static Task<JObject> CaptureFrame(string id) => Task.FromResult(new JObject
+        {
+            ["request_id"] = id, ["status"] = "ok", ["jpeg"] = "only-this-seat"
+        });
         internal void PressControlButton() => ToggleControl();
         private Func<bool, JObject?>? pendingInspection;
         private JObject Inspect(JObject command) => Receipt((string?)command["request_id"], "ok");
@@ -43,11 +48,21 @@ namespace WitchCompanion
         internal void Capture(JObject state, JObject player) => player["character_name"] = CharacterName;
     }
 
-    internal sealed record DataConfig(string InstanceID);
+    internal sealed record DataConfig(string InstanceID)
+    {
+        internal Dictionary<string, string> Vars { get; } = new();
+        internal Dictionary<string, string> data { get; } = new();
+    }
 
     internal sealed class RoleTable
     {
         internal static RoleTable Instance { get; } = new();
+        internal event PropertyChangedEventHandler? PropertyChanged;
+        internal void NotifyMoney() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Money)));
+        internal int Money { get; set; }
+        internal int MoneyMultiplier => 100;
+        internal float MoneyCal => 1.08f;
+        public int GetSaleProceeds(int price) => Math.Min(price, int.MaxValue - 1 - Money);
         internal List<DataConfig> cardList { get; } = new();
         internal List<DataConfig> UnCardList { get; } = new();
         internal int CardTopCount => 1;
@@ -146,6 +161,21 @@ namespace WitchCompanion
     }
 }
 
+namespace Witch.UI.Window
+{
+    internal sealed class ShopUI
+    {
+        internal int Updates { get; private set; }
+        internal void OnRoleTableChanged(object? sender, PropertyChangedEventArgs args) => Updates++;
+    }
+
+    internal static class ShopCardSale
+    {
+        public static int BasePrice(WitchCompanion.DataConfig card) => 27;
+        public static bool IsBlocked(WitchCompanion.DataConfig card) => card.data.GetValueOrDefault("Tag") == "Eternal";
+    }
+}
+
 namespace Witch.Mod
 {
     internal sealed class ModConfig;
@@ -153,7 +183,21 @@ namespace Witch.Mod
 
 namespace UnityEngine
 {
-    internal class MonoBehaviour;
+    internal sealed class UnityException : Exception;
+    internal sealed class WaitForEndOfFrame;
+    internal sealed class WaitForSecondsRealtime
+    {
+        public WaitForSecondsRealtime(float seconds) { }
+    }
+    internal class MonoBehaviour
+    {
+        internal System.Collections.IEnumerator? Coroutine;
+        protected void StartCoroutine(System.Collections.IEnumerator routine)
+        {
+            Coroutine = routine;
+            routine.MoveNext();
+        }
+    }
     internal static class Time { internal static float realtimeSinceStartup; }
     internal static class Debug
     {

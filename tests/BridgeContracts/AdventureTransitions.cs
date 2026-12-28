@@ -45,7 +45,51 @@ internal static class AdventureTransitionContracts
             AdventureTransitions.ExpectedBattleGain(98, null, 110, int.MaxValue - 3) == 2 &&
             AdventureTransitions.ExpectedBattleGain(98, 85, 110, 200) == 93,
             "Battle rewards must credit the displayed row once on new panels and the adjusted base on older panels");
+        SaleQuotes();
+        ClosedShopDoesNotObserveRewards();
         Console.WriteLine("Adventure transitions, queued items, dialogue and money estimates passed");
+    }
+
+    private static void SaleQuotes()
+    {
+        var role = new RoleTable { Money = 366 };
+        var offer = new JObject();
+        TradeRules.QuoteRelic(offer, role, rarity: 1, safeBox: false);
+        Check((int)offer["price"]! == 70 && (int)offer["expected_gain"]! == 70,
+            "Top bar relic sale would search for the Lucky-adjusted label instead of the native 70");
+        TradeRules.QuoteRelic(offer, role, rarity: 1, safeBox: true);
+        Check((int)offer["price"]! == 75 && (int)offer["expected_gain"]! == 70,
+            "Camp bag quote no longer matches its separate menu");
+
+        var card = new DataConfig("sale");
+        TradeRules.QuoteCard(offer, role, card);
+        Check((int)offer["price"]! == 27 && (int)offer["expected_gain"]! == 27,
+            "Card sales must follow the game's base price and proceeds");
+        card.data["Type"] = "攻击";
+        Check(TradeRules.CanRemoveCard(card, slotMode: false, selling: true) &&
+            !TradeRules.CanRemoveCard(card, slotMode: false, selling: false),
+            "A missing runtime tag is safe for the native sale check but not for decomposition");
+        role.Money = int.MaxValue - 4;
+        TradeRules.QuoteCard(offer, role, card);
+        Check((int)offer["price"]! == 3 && (int)offer["expected_gain"]! == 3,
+            "Card sale price ignored the remaining balance cap");
+        card.data["Tag"] = "Eternal";
+        Check(!TradeRules.CanRemoveCard(card, slotMode: false, selling: true), "Offered a protected card");
+    }
+
+    private static void ClosedShopDoesNotObserveRewards()
+    {
+        var role = new RoleTable();
+        var closed = new Witch.UI.Window.ShopUI();
+        var live = new Witch.UI.Window.ShopUI();
+        role.PropertyChanged += closed.OnRoleTableChanged; // ShopUI.Awake
+        role.PropertyChanged += closed.OnRoleTableChanged; // DestinyTreeUI.Start
+        role.PropertyChanged += live.OnRoleTableChanged;
+        TradeRules.DetachClosingShop(role, closed);
+        role.PropertyChanged -= closed.OnRoleTableChanged; // native OnDestroy
+        role.NotifyMoney();
+        Check(closed.Updates == 0 && live.Updates == 1,
+            "A reward notified a destroyed shop or failed to notify a live listener");
     }
 
     private static void Check(bool condition, string message)

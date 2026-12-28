@@ -1,15 +1,16 @@
-# WitchCompanion 0.8.1 发布检查
+# WitchCompanion 0.8.2 发布检查
 
 [安装与排错](workshop-install.md) · [工坊正文](workshop-page.txt) · [更新日志](../CHANGELOG.md) · [实测记录](playtest.md) · [贡献指南](../CONTRIBUTING.md)
 
 **适用于 Windows Steam 版《魔女：终末旅途》普通模式，一名真人房主带 1～3 名本机 AI。** 需要 uv 和用户自备的外部 MCP 智能体。早期实测游戏 Build 为 `27595138`。多名真人与 AI 混房未验证。
 
-0.8.1 修复游戏 Build `27728236` 的战后金币奖励采集。发布说明需提醒订阅玩家[重新准备队友](workshop-install.md#upgrade)，让本机 AI 副本加载修复。沿用 0.8.0 的 MCP 协议。
+0.8.2 修正出售报价和战后金币回调，新增本席截图工具。更新后请[重新准备队友](workshop-install.md#upgrade)，重启对应 MCP 服务并刷新工具列表。原有行动接口不变。
 
 ## 各版本验证范围
 
 | 版本 | 实测范围 | 结果 |
 | --- | --- | --- |
+| 0.8.2 | [交易和回调](game-api.md) · [截图与传输](mcp-context-plan.md) | C# 契约、62 项 stdio、16 项本机 HTTP 与计划回归、3 项知识库检查通过。已用 JPEG 样本验证传输，尚未实机复测隐藏窗口、交易和领奖。 |
 | 0.8.1 | [金币奖励核对](game-api.md) | C# 契约、59 项 stdio、5 项本机 HTTP、11 项计划回归及 3 项知识库检查通过。覆盖新旧结算方式和余额上限，未在游戏中复测开箱。 |
 | 0.8.0 | [本机离线回放](mcp-context-plan.md#replay-080) | C# 契约、59 项 stdio、5 项本机 HTTP、11 项计划回归及 3 项知识库检查通过。7 个战斗返回核对了 54 个候选，未启动游戏。 |
 | 0.7.0 | [隔离双席](playtest.md#pair-070) · [离线回归](mcp-context-plan.md#离线回归) · [实战日志回放](mcp-context-plan.md#replay) | C# 契约、56 项 stdio、5 项本机 HTTP、7 项计划回归及 3 项知识库检查通过。16 个战斗返回逐项核对了 118 个候选。 |

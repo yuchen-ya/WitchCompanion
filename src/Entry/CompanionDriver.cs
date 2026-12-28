@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -241,14 +242,15 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         if (party == null)
         {
             if (!companion) ReceiveChat(files, peer, chatAllowed, ref lastChat);
-            PollSocial("send_emote", state, ready);
-            PollSocial("send_message", state, ready);
+            PollSideChannel("send_emote", state, ready);
+            PollSideChannel("send_message", state, ready);
+            if (companion) PollSideChannel("get_screenshot", state, ready);
         }
     }
 
     // The game action and its receipt are already complete. A slow host can
     // delay the next text, never an emote, a card or handing back control.
-    private void PollSocial(string kind, JObject state, bool ready)
+    private void PollSideChannel(string kind, JObject state, bool ready)
     {
         try
         {
@@ -265,6 +267,33 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         {
             Debug.LogWarning($"[WitchCompanion] {kind} unavailable: {error.Message}");
         }
+    }
+
+    private IEnumerator CaptureScreen(string id, string client, string requestedRun, long expires)
+    {
+        yield return new WaitForEndOfFrame();
+        long now = SessionFiles.Now;
+        if (manual || !seat.Connected || owner != client || run != requestedRun ||
+            now >= expires || now >= leaseUntil || now >= peerUntil) yield break;
+
+        // A screenshot may be requested while an action is being verified.
+        // Its short-lived reply must never replace ack.json or change the decision.
+        string name = "screenshot-" + id;
+        var encoding = CaptureFrame(id);
+        while (!encoding.IsCompleted) yield return null;
+        try
+        {
+            var reply = encoding.GetAwaiter().GetResult();
+            if (!manual && seat.Connected && owner == client && run == requestedRun && SessionFiles.Now < expires)
+                files.Publish(name, reply);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or UnityException)
+        {
+            Debug.LogWarning($"[WitchCompanion] Cannot write screenshot: {error.Message}");
+        }
+        // The reader normally removes the image immediately. Clean up if it quit.
+        yield return new WaitForSecondsRealtime(SessionFiles.LifetimeMs / 1000f);
+        files.RemoveScreenshot(name);
     }
 
     private JObject Capture(bool ready, bool afterSkill = false)
@@ -400,7 +429,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         return receipt;
     }
 
-    private JObject? Handle(JObject cmd, JObject state, bool ready, string? socialKind = null)
+    private JObject? Handle(JObject cmd, JObject state, bool ready, string? sideKind = null)
     {
         string? id = cmd["request_id"]?.Type == JTokenType.String ? (string?)cmd["request_id"] : null;
         if (id == null || cmd["client_id"]?.Type != JTokenType.String || cmd["kind"]?.Type != JTokenType.String ||
@@ -408,20 +437,20 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             cmd.Properties().Any(p => p.Name is not ("request_id" or "client_id" or "kind" or "run_id" or
                 "expires_ms" or "decision_id" or "instance_id" or "instance_ids" or "price" or "target_id" or "text")
                 && !(p.Name == "mcp_protocol" && (string?)cmd["kind"] == "claim_seat")
-                && !(socialKind != null && p.Name is "in_battle" or "battle_number")))
+                && !(sideKind != null && p.Name is "in_battle" or "battle_number")))
             return Receipt(id, "rejected");
 
         string client = (string)cmd["client_id"]!;
         string kind = (string)cmd["kind"]!;
-        if (socialKind != null)
+        if (sideKind != null)
         {
-            if (kind != socialKind || cmd["decision_id"]?.Type is not (null or JTokenType.Null) ||
+            if (kind != sideKind || cmd["decision_id"]?.Type is not (null or JTokenType.Null) ||
                 cmd["target_id"] != null || cmd["instance_ids"] != null || cmd["price"] != null ||
-                (kind == "send_message" && cmd["instance_id"] != null) ||
+                (kind != "send_emote" && cmd["instance_id"] != null) ||
                 !JToken.DeepEquals(cmd["battle_number"], battleNumber) || !JToken.DeepEquals(cmd["in_battle"], inBattle))
                 return Receipt(id, "stale");
         }
-        else if (kind is "send_message" or "send_emote")
+        else if (kind is "send_message" or "send_emote" or "get_screenshot")
             return Receipt(id, "rejected");
         if ((string?)cmd["run_id"] != run) return Receipt(id, "stale", "run_changed");
         if (!requests.Add(id)) return Receipt(id, "stale", "duplicate_request");
@@ -454,6 +483,12 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             return Receipt(id, "ok");
         }
         if (owner != client) return Receipt(id, "rejected", "seat_not_claimed");
+        if (kind == "get_screenshot")
+        {
+            if (companion && Guid.TryParseExact(id, "N", out _) && expires <= SessionFiles.Now + SessionFiles.LifetimeMs)
+                StartCoroutine(CaptureScreen(id, client, run, expires));
+            return null;
+        }
         if (kind is "get_piles" or "get_teammates")
         {
             if (cmd["decision_id"]?.Type is not (null or JTokenType.Null) || cmd["instance_id"] != null ||

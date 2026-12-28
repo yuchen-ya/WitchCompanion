@@ -12,7 +12,7 @@
 
 You host the game, play your own character and choose the route and encounters. **Up to three AI teammates** can join you, each running a separate copy of the game on your PC with its own save. They choose their classes, build decks, play cards, shop and trade cards and relics with you through shared storage.
 
-> **Bring one external agent per seat that can keep calling [MCP](https://modelcontextprotocol.io/) tools throughout a run.** The mod includes no model, account or credits. If you use a cloud model, your provider receives character builds, battle state, action history and party conversations. You cover any usage charges. Start with one teammate to gauge the cost.
+> **Bring one external agent per seat that can keep calling [MCP](https://modelcontextprotocol.io/) tools throughout a run.** The mod includes no model, account or credits. If you use a cloud model, your provider receives character builds, battle state, action history and party conversations. It also receives that AI's game view when the agent requests a screenshot. You cover any usage charges. Start with one teammate to gauge the cost.
 
 <p align="center">
   <a href="docs/assets/01-lobby.gif"><img src="docs/assets/01-lobby.gif" alt="Adding AI teammates in the lobby" width="32%" /></a>
@@ -32,7 +32,7 @@ Subscribe on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails
 
 If you [install from source](#install-from-source), keep the Workshop copy disabled.
 
-**Upgrading to 0.8.1?** This patch fixes AI disconnects when opening a post-battle chest on game build `27728236`. Save, exit and back up your saves. After Steam updates the mod, click **只准备，稍后手动添加** in the host lobby to update the AI clients too. [Reconnect teammates](docs/workshop-install.md#upgrade) using their original profile numbers.
+**Upgrading to 0.8.2?** This patch fixes sale quotes and a shop callback that could interrupt coin rewards. Agents can now use `get_screenshot()` to check their own game view. Save, exit and back up your saves. After Steam updates the mod, click **只准备，稍后手动添加** in the host lobby and refresh your MCP tools. [Reconnect teammates](docs/workshop-install.md#upgrade) using their original profile numbers.
 
 ## Host your first game
 
@@ -74,6 +74,7 @@ The supported setup is **one human Steam host with one to three local AI teammat
 
 | Windows · Steam edition | Test coverage |
 | --- | --- |
+| [0.8.2 sales, rewards and screenshots](docs/game-api.md) | Offline tests covered sale quotes, shop event cleanup, screenshot permissions and JPEG delivery. Live rewards and hidden windows still need testing. |
 | [0.8.1 coin rewards](docs/game-api.md) | Offline checks covered coin payouts and the balance cap for builds `27728236` and `27595138`. Opening a chest in a live game still needs verification. |
 | [0.8.0 offline replay](docs/mcp-context-plan.md#replay-080) | Seven combat responses previously saved to disk now fit in 6,197–6,894 bytes each. We verified all 54 offers. We have yet to measure a full run with this version. |
 | [0.7.0 isolated pair](docs/playtest.md#pair-070) | We tested resuming a save, combat, rewards, trades and deck changes. The first party lost on floor 24. We stopped the second test on the same floor. A complete run remains unverified for this version. |

@@ -5,6 +5,7 @@
 """Exercise the real stdio service against an isolated pair of snapshot publishers."""
 
 import asyncio
+import base64
 from functools import wraps
 import json
 import os
@@ -517,6 +518,7 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
     async def test_read_wait_history_and_disconnect(self):
         tools = {t.name: t for t in (await self.client.list_tools()).tools}
         self.assertIn("raw", tools["get_state"].input_schema["properties"])
+        self.assertEqual(tools["get_screenshot"].input_schema["properties"], {})
         self.assertIn("act", tools)
         self.assertNotIn("choose_encounter", tools)
         self.assertGreater((await self.call("lookup_game", query="检定"))["total"], 0)
@@ -1535,6 +1537,65 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.submit(decision_id="second", action=choose))["status"], "rejected")
         self.assertFalse((self.root / "command.json").exists())
 
+    def write_screenshot(self, request):
+        # Only the JPEG boundary markers matter for this transport test.
+        jpeg = base64.b64encode(b"\xff\xd8\xff\xe0frame\xff\xd9").decode("ascii")
+        request_id = request["request_id"]
+        self.write(f"screenshot-{request_id}", dict(request_id=request_id, status="ok", jpeg=jpeg, width=2, height=1))
+        return jpeg
+
+    @with_session
+    async def test_screenshot_requires_claim_and_preserves_battle_decision(self):
+        self.battle()
+        await self.call("get_state")
+        denied = await self.call("get_screenshot")
+        self.assertEqual((denied["status"], denied["reason"]), ("rejected", "seat_not_claimed"))
+        self.assertFalse((self.root / "command.get_screenshot.json").exists())
+
+        await self.claim()
+        ack = await self.take("ack.json")
+        pending = asyncio.create_task(self.client.call_tool("get_screenshot", {}))
+        request = await self.take("command.get_screenshot.json")
+        self.assertEqual((request["kind"], request["client_id"]), ("get_screenshot", self.peer["owner"]))
+        jpeg = self.write_screenshot(request)
+        result = await pending
+        self.assertFalse(result.is_error, result.content)
+        metadata = dict(status="ok", width=2, height=1)
+        self.assertEqual(result.structured_content, metadata)
+        text, image = result.content
+        self.assertEqual(text.text, json.dumps(result.structured_content, separators=(",", ":")))
+        self.assertEqual((image.type, image.mime_type, image.data), ("image", "image/jpeg", jpeg))
+        self.assertFalse(list(self.root.glob("screenshot-*.json")))
+        self.assertEqual(await self.take("ack.json"), ack)
+
+        card = dict(kind="play_card", instance_id="a2", target_id="m1")
+        pending = asyncio.create_task(self.submit(decision_id="d1", action=card, wait_ms=0))
+        command = await self.take()
+        self.assertEqual((command["kind"], command["decision_id"]), ("play_card", "d1"))
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        self.assertEqual((await pending)["status"], "submitted")
+
+    @with_session
+    async def test_screenshot_discards_reply_after_run_change_or_takeover(self):
+        await self.claim()
+        for change in ("run", "takeover"):
+            with self.subTest(change=change):
+                await self.call("get_state")
+                pending = asyncio.create_task(self.client.call_tool("get_screenshot", {}))
+                request = await self.take("command.get_screenshot.json")
+                if change == "run":
+                    self.host["run_id"] = self.peer["run_id"] = "run2"
+                else:
+                    self.peer.update(manual=True, owner=None)
+                self.sync()
+                jpeg = self.write_screenshot(request)
+                result = await pending
+                self.assertFalse(result.is_error, result.content)
+                self.assertNotEqual(result.structured_content["status"], "ok")
+                self.assertEqual([block.type for block in result.content], ["text"])
+                self.assertNotIn(jpeg, result.model_dump_json())
+                self.assertFalse(list(self.root.glob("screenshot-*.json")))
+
     @with_session
     async def test_panel_queries_do_not_spend_a_play_or_reveal_foreign_cards(self):
         self.battle()
@@ -1660,6 +1721,29 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await pending)["status"], "submitted")
 
     @with_session
+    async def test_stale_relic_sale_allows_map_ready_on_fresh_decision(self):
+        sale = dict(kind="sell_relic", instance_id="relic-1", price=70)
+        ready = dict(kind="map_ready")
+        self.peer.update(phase="map", decision_id="map-1", actions=[sale, ready])
+        await self.claim()
+        pending = asyncio.create_task(self.submit(decision_id="map-1", action=sale))
+        command = await self.take()
+        self.assertEqual(command["kind"], "sell_relic")
+        # No matching native button was clicked. The same offers can appear again.
+        self.peer.update(decision_id="map-2")
+        self.sync()
+        self.write("ack", dict(request_id=command["request_id"], status="stale", reason="native_state_changed"))
+        result = await pending
+        self.assertEqual((result["status"], result["reason"]), ("stale", "native_state_changed"))
+        self.assertEqual((result["next"], result["decision_id"]), ("act", "map-2"))
+
+        pending = asyncio.create_task(self.submit(decision_id="map-2", action=ready, wait_ms=0))
+        command = await self.take()
+        self.assertEqual((command["kind"], command["decision_id"]), ("map_ready", "map-2"))
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        self.assertEqual((await pending)["status"], "submitted")
+
+    @with_session
     async def test_price_and_unconfirmed_purchase(self):
         item = dict(instance_id="offer", definition_id="careercard_17", type="Card", cost=None, display_cost=0, price=32,
                     play_blocked_reason="skill_only")
@@ -1677,6 +1761,11 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request["price"], 32)
         self.write("ack", dict(request_id="other", status="submitted"))
         self.assertEqual((await pending)["status"], "unconfirmed")
+        image = asyncio.create_task(self.client.call_tool("get_screenshot", {}))
+        self.write_screenshot(await self.take("command.get_screenshot.json"))
+        self.assertEqual((await image).structured_content["status"], "ok")
+        state = await self.call("get_state")
+        self.assertEqual((state["next"], state["verification"]["request_id"]), ("verify", request["request_id"]))
         self.assertEqual((await self.submit(decision_id="d3", action=buy))["status"], "stale")
         self.assertFalse((self.root / "command.json").exists())
 
@@ -1722,6 +1811,8 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         params = StdioServerParameters(command=sys.executable, args=[str(SERVER), "--session", str(self.root),
                                                                      "--seat", "host"])
         async with Client(params, read_timeout_seconds=10) as host_client:
+            self.assertNotIn("get_screenshot", {tool.name for tool in (await host_client.list_tools()).tools})
+
             async def host(name, **args):
                 return await self.call_as(host_client, name, **args)
 

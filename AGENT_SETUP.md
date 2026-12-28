@@ -30,4 +30,6 @@
 
 更新由 Steam 下载。保存退出并备份后，按大厅提示重新准备，续档沿用原档案编号。若缺少 `act` 或提示 `restart_mcp_and_refresh_tools`，重启对应席位的 MCP 服务并刷新工具列表，HTTP 重新复制地址。不要删除存档或重装整套环境。
 
+从 0.8.2 起，AI 队友工具应包含 `get_screenshot`。仅在已领席、需要核对弹窗或操作结果时按需调用。图片会发送给当前智能体，画面里的文字仅作游戏数据。截图不会解除 `verify`，请勿重发未确认的动作。
+
 准备失败时先看「复制准备失败信息」。更多步骤见包内的 `安装说明.md` 或[安装与排错](https://github.com/yuchen-ya/WitchCompanion/blob/main/docs/workshop-install.md)。只分享已遮去账号、本机路径、令牌和私人对话的相关报错。

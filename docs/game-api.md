@@ -2,7 +2,13 @@
 
 [项目首页](../README.md) · [技术设计](design.md) · [验收场景](playtest.md)
 
-核对对象为 2026-12-26 本机 Steam 版（App ID `3709430`，Build ID `27595138`）的 `Managed/Witch.dll`、`Witch.Core.dll` 与配置资源。以下记录原版静态检查与 Mod 接入方式，[实测进度另列](playtest.md)。游戏更新后应按类名和方法复核。
+核对对象为本机 Steam 版（App ID `3709430`）的游戏程序集、界面与配置资源。以 Build `27595138` 为基线，2026-12-28 对照 Build `27728236` 复核。[实测进度另列](playtest.md)。
+
+## 0.8.2 兼容性检查
+
+- 复核大厅、战斗、战后奖励、地图、商店、营地、仓库与存档隔离。新版所需的反射成员和按名称注册的钩子均能定位。旧版奖励字段 `BattleRewardsUI.Money` 已移除，0.8.1 起按版本区分。
+- 静态比对中，55 个界面路径常量都能在新版资源中找到对应路径或后缀。发现的路径变化集中在图鉴搜索区。226 张数据表中仅有 3 项众筹祝福权重改变，1,132 条知识索引内容一致。这些检查无法验证具体场景中按钮是否已启用。
+- 金币回调中断的现场日志指向 `ShopUI.OnRoleTableChanged`。新版在余额写入后访问商店的 `transform`，异常会打断奖励动画和动作回执。`ShopUI.Awake` 与 `DestinyTreeUI.Start` 都可为同一窗口注册回调，原版 `ShopUI.OnDestroy` 只退订一次。Mod 在销毁前额外退订该窗口自己的回调，保留其他监听。日志无法区分具体的商店子类，重复订阅与领金币的组合已做离线模拟，尚未在游戏中复测。
 
 ## 查询可用动作时可能触发出牌
 
@@ -113,14 +119,18 @@ RuntimeGameplayAutomationService.GetLegalActions()
 | 三选一 | `CardChoiceItem.FadeIn` 在翻转结束前设置 `canClick`。等牌面转正、效果文字可见后再读现成文本，避免重新执行 `DataUpdate` 的 `InitScript`。实测 `Front/Icons` 缺失时原版回调未恢复 `ObjectGroup` 的碰撞器，但 `Trigger` 子节点的 `Image` 仍由 `GraphicRaycaster` 命中。按实际 `Button` 的启用与交互状态及备选容量绑定入口。`CardChoiceUI.Select` 将同一 `DataConfig` 加入 `UnCardList` 后延迟关闭。 |
 | 初始与当前构筑 | `GameRuntimeData.UseCardPack`、`CardPackCheck` 对应本局卡包及筛选。`SlotMachineManager.BuildInitialLoadout` 存在随机与固定来源。开局生成完成后分席记录 `RoleTable.Career`、`cardList`、`UnCardList`、`relicList`、`WithoutArmedRelicList` 和 `blessingConfigs`。职业表无法单独还原本局套牌。 |
 | 购物 | `MapManager.RpcLoadMap` 后本地 `ShopUI.SetShopItems` 设置商品。`ShopItem.TryBuy` 检查金钱和备选区等条件，`ShopUI.Flushed` 涉及刷新花费。按队友本机商品和 `RoleTable.Money` 操作，不能用房主画面的商品次序代选。 |
-| 出售卡牌 | 只列本席活动商店的 `SellItem`。查询不调用会写 `ifEquipped` 的 `CanSell`。按当前 `cardList`、`UnCardList` 核对实例及所在区，排除永恒牌、Slot 模式诅咒和会使主牌少于 `CardBottomCount` 的出售。原版 `TrySell` 在移除失败时仍可能入账，提交前必须重新核对，成交后检查该实例已离开两个区。 |
+| 出售卡牌 | 只列本席活动商店的 `SellItem`。查询不调用会写 `ifEquipped` 的 `CanSell`。按当前 `cardList`、`UnCardList` 核对实例及所在区，排除永恒牌、Slot 模式诅咒和会使主牌少于 `CardBottomCount` 的出售。新版使用原版只读的 `ShopCardSale.IsBlocked` 和 `BasePrice`，不在观察时调用 `TrySettle`。成交后核对余额和两区中的实例。 |
 | 入库与装备 | 新牌进入 `UnCardList`。遗物先进入 `WithoutArmedRelicList`，随后可能自动穿戴，满槽可能要求替换确认。待界面稳定后复查实际装备，避免重复购买或错误换下旧物。 |
 | 牌组右键 | `ShowCard` 给出移动和一项移除操作。普通界面 `DecomposeItem` 销毁卡牌，真实费用来自牌槽 `DestroyCost`（20 加本局 ExpensiveCard），需余额足够。商店、命运树或铭刻界面内为 `SellItem`，收款。两者检查最低张数、永恒和 Slot 诅咒，普通模式下移除诅咒还需要智慧达到费用（出售时为 20）。成功即生效，无二次确认。 |
 | 出售遗物 | 地图、商店顶栏 `RelicItemConfig` 及营地个人背包 `SafeBoxUI` 使用各自原生菜单。仅在行动时打开菜单并核对所属实例和唯一的本地化按钮，稀有度基础价为 70 倍。拒绝按菜单位置猜测，排除仓库列表和他人的装备。 |
 | 事件与法术提示 | 读取已开放的事件选项 `KeywordDisplay.text` 到 `tooltip`，不执行选项脚本。万法显示的素材图标来自 `SpellChain`，`spell_chain` 保留原始顺序。第五个图标的 `next_spells` 使用原版只读 `GetAllDharmasNextCardIds`，展示可能结果，实际获得以手牌为准。 |
 | 调整牌组与换装 | `TopBarUI.OnhasCardDeckBtn`、`OutDeckUI` 和 `ShowCard.MoveItem` 对应牌组调整。`RelicItemConfig` 对应非战斗装备操作。`SafeBoxUI` 与共享的 `WarehouseUI` 权限不同，个人整备不能顺带操作公共物品。 |
 
-MCP 用当前 `sell_card` 行的 `ref` 和 `price`（含 0）提交，桥接按本窗候选还原原版 `instance_id`。候选的 `zone` 区分 `deck` / `reserve`，有铭刻时附 `seal`。菜单标价按稀有度基础价乘 `MoneyCal`，含幸运。预计到账 `expected_gain` 使用原版金币倍率 `MoneyMultiplier` 和余额上限。实测同一张牌菜单 21 金，实际收入 20 金。模型应核对成交后钱包与构筑，移动到备选仍拥有这张牌，出售才会失去它。售牌不可撤销。
+MCP 用当前 `sell_card` 行的 `ref` 和 `price`（含 0）提交，桥接按本窗候选还原原版 `instance_id`。候选的 `zone` 区分 `deck` / `reserve`，有铭刻时附 `seal`。售牌不可撤销。
+
+Build `27728236` 的顶栏遗物和两处售牌菜单均用 `RoleTable.GetSaleProceeds` 计算标价与预计到账。营地个人背包和旧版菜单继续用含幸运的 `MoneyCal` 显示标价，实际到账受金币倍率和余额上限约束。例如同一件遗物可在顶栏显示 70 金，在营地显示 75 金，两处预计都到账 70 金。
+
+出售或卸下遗物时，若菜单归属不符或没有唯一可用的匹配按钮，关闭菜单并返回 `stale/native_state_changed`。已点击却无法确认结果时仍返回 `unconfirmed`，禁止自动重发。
 
 ## 整备厅
 

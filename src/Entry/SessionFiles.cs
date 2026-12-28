@@ -90,6 +90,20 @@ internal sealed class SessionFiles(string directory)
 
     internal bool CommandPending(string name) => File.Exists(Path.Combine(directory, name + ".json"));
 
+    internal void RemoveScreenshot(string name)
+    {
+        string path = Path.Combine(directory, name + ".json");
+        try
+        {
+            File.Delete(path);
+            File.Delete(path + ".tmp");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            UnityEngine.Debug.LogWarning($"[WitchCompanion] Cannot remove screenshot: {error.Message}");
+        }
+    }
+
     internal JObject? TakeCommand(string name)
     {
         string path = Path.Combine(directory, name + ".json");

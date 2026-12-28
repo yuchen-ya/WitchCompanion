@@ -15,6 +15,6 @@ steamapps\workshop\content\3709430\3864254483\AGENT_SETUP.md
 [*]点「复制启动提示词」，整段发给 Agent。等队友准备好，出发！
 [/olist]
 
-[b]开局前[/b]　Windows · 支持本机 MCP 的 Agent · 约 4 GiB 空间。模型费用自理，云端模型会收到战况和队内聊天。新开普通模式会覆盖旧进度，请先备份。
+[b]开局前[/b]　Windows · 支持本机 MCP 的 Agent · 约 4 GiB 空间。模型费用自理。云端模型会收到战况和队内聊天，调用截图工具时还会收到该 AI 的游戏画面。新开普通模式会覆盖旧进度，请先备份。
 
 [url=https://github.com/yuchen-ya/WitchCompanion/blob/main/AGENT_SETUP.md]Agent 指南网页版[/url] · [url=https://github.com/yuchen-ya/WitchCompanion/blob/main/docs/workshop-install.md]安装、升级与排错[/url] · [url=https://github.com/yuchen-ya/WitchCompanion]GitHub[/url] · [url=https://github.com/yuchen-ya/WitchCompanion/blob/main/README_EN.md]English[/url]

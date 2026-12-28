@@ -11,6 +11,15 @@
   "round": 2,
   "stage": "player",
   "animating": false,
+  "verification": {
+    "kind": "end_turn",
+    "ref": "end_turn",
+    "step": 1,
+    "request_id": "demo-previous-turn",
+    "status": "submitted",
+    "reason": null,
+    "receipt_source": "late_ack"
+  },
   "status_fields": {
     "units": ["name", "stacks"],
     "definitions": ["id", "type", "rarity"]

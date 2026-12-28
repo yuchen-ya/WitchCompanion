@@ -350,6 +350,28 @@ static void RunTests(SessionFiles files, string root)
     }
     Require(JToken.DeepEquals(activeDecision, State()["decision_id"]) && Battle.Plays.Count == 0,
         "Read-only inspection changed the play window");
+    var screenshot = Command("get_screenshot");
+    screenshot.Remove("decision_id");
+    screenshot["in_battle"] = true;
+    screenshot["battle_number"] = 1;
+    screenshot["client_id"] = "other-agent";
+    files.Publish("command.get_screenshot", screenshot);
+    Frame();
+    Require(driver.Coroutine == null, "Captured a frame for a different seat owner");
+    screenshot["client_id"] = "agent";
+    screenshot["request_id"] = Guid.NewGuid().ToString("N");
+    var frameName = "screenshot-" + screenshot["request_id"];
+    var lastAck = files.Read("ack");
+    files.Publish("command.get_screenshot", screenshot);
+    Frame();
+    Require(driver.Coroutine?.Current is UnityEngine.WaitForEndOfFrame && files.Read(frameName) == null,
+        "Screenshot did not wait for the UI to render");
+    driver.Coroutine!.MoveNext();
+    Require((string?)files.Read(frameName)?["jpeg"] == "only-this-seat" &&
+        JToken.DeepEquals(lastAck, files.Read("ack")) && JToken.DeepEquals(activeDecision, State()["decision_id"]),
+        "Screenshot lost its private response or changed a pending decision or receipt");
+    driver.Coroutine.MoveNext();
+    Require(files.Read(frameName) == null, "Abandoned screenshot was not removed");
     var foreign = Play();
     foreign["client_id"] = "other-agent";
     Send(foreign, "rejected");

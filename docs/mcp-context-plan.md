@@ -1,4 +1,4 @@
-# 0.8.0 的 MCP 决策与回放
+# 0.8.2 的 MCP 决策与回放
 
 [交互与权限](design.md) · [完整模拟快照](example-state.json) · [离线回放](#replay) · [实测记录](playtest.md)
 
@@ -15,8 +15,14 @@ stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是
 | `claim` | 确认当前局与席位，调用 `claim_seat()`。 |
 | `act` | 用本次 `decision_id` 和 `actions` 调 `act`。上次 `partial` 时先看哪些步骤未执行。 |
 | `wait` | 把 `revision` 作为 `wait_for_change` 的 `after_revision`，可加 `until_decision=true`。短时缺快照或 `settling=true` 时禁止重发。 |
-| `verify` | 用 `get_state()` 看 `verification` 中的请求、实例和证据。核实前禁止再次提交，无法判断时请真人核查。 |
+| `verify` | 用 `get_state()` 看 `verification` 中的请求、实例和证据。必要时用 `get_screenshot()` 辅助核对。禁止重发，无法判断时请真人核查。 |
 | `stop` | 停止操作，报告断开、接管、换局或其他原因。 |
+
+0.8.2 的 AI 队友可在领席后按需调用 `get_screenshot()`。成功时 `content[1]` 是一张 `image/jpeg` 图，长边最多 1600 像素。文字和结构化正文只含元数据，例如 `{"status":"ok","width":1120,"height":630}`。无图时检查 `status` 和可选的 `reason`。客户端需要支持 MCP 图片块。调试房主没有此工具。
+
+截图不能解除 `verify`。例如[示例对局](example-state.json)中上回合的 `end_turn` 收到了同一请求的迟到回执，`receipt_source=late_ack`，当前才可以按 `next=act` 行动。不要凭画面推断成功、重发动作或点击坐标。
+
+用 `mcp==2.3.0` 和 `o200k_base` 通过本机 HTTP 核对同一份离线大厅样本，0.8.1 和 0.8.2 的 `get_state` 正文均为 319 字节，文本和结构化各 91 token。队友工具清单从 13 个增至 14 个，紧凑 JSON 从 1,726 增至 1,810 token。单次传输 1,254 × 1,254 的 JPEG 样本时，两份元数据各 15 token，图片单独传输，图片处理成本由客户端和模型决定。
 
 已配对后，任一方快照满 5 秒失效、任一方明确断开连接或本席收到当前会话的退出标记时，等待返回 `next=stop`、`reason=disconnected`，即使 `after_revision` 未变也不等到超时。判断期限从各自最后一次写入计算。期限内短暂读不到文件仍按 `snapshot_status=unavailable` 等待恢复。
 

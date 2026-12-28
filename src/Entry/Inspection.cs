@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Threading.Tasks;
 using Network.Query;
 using Newtonsoft.Json.Linq;
+using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using Witch;
@@ -14,6 +16,65 @@ namespace WitchCompanion;
 
 internal sealed partial class CompanionDriver
 {
+    // Read our own final framebuffer including screen-space UI, never the desktop.
+    private static Task<JObject> CaptureFrame(string id)
+    {
+        Texture2D? frame = null;
+        Texture2D? resized = null;
+        try
+        {
+            frame = ScreenCapture.CaptureScreenshotAsTexture();
+            if (frame == null) return Task.FromResult(Receipt(id, "unavailable"));
+            const int limit = 1600;
+            int longest = Math.Max(frame.width, frame.height);
+            if (longest > limit)
+            {
+                int width = Math.Max(1, frame.width * limit / longest);
+                int height = Math.Max(1, frame.height * limit / longest);
+                var previous = RenderTexture.active;
+                var target = RenderTexture.GetTemporary(width, height);
+                try
+                {
+                    Graphics.Blit(frame, target);
+                    RenderTexture.active = target;
+                    resized = new Texture2D(width, height, TextureFormat.RGB24, false);
+                    resized.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
+                }
+                finally
+                {
+                    RenderTexture.active = previous;
+                    RenderTexture.ReleaseTemporary(target);
+                }
+            }
+            var image = resized ?? frame;
+            // Copy pixels while the texture is alive. Only the thread-safe
+            // array encoder runs off the Unity thread.
+            byte[] pixels = image.GetRawTextureData();
+            var format = image.graphicsFormat;
+            int w = image.width, h = image.height;
+            return Task.Run(() =>
+            {
+                byte[] jpeg = ImageConversion.EncodeArrayToJPG(pixels, format, (uint)w, (uint)h, 0, 82);
+                if (jpeg == null || jpeg.Length == 0) return Receipt(id, "unavailable");
+                var reply = Receipt(id, "ok");
+                reply["width"] = w;
+                reply["height"] = h;
+                reply["jpeg"] = Convert.ToBase64String(jpeg);
+                return reply;
+            });
+        }
+        catch (UnityException error)
+        {
+            Debug.LogWarning($"[WitchCompanion] Screenshot unavailable: {error.Message}");
+            return Task.FromResult(Receipt(id, "unavailable"));
+        }
+        finally
+        {
+            if (resized != null) Destroy(resized);
+            if (frame != null) Destroy(frame);
+        }
+    }
+
     private Func<bool, JObject?>? pendingInspection;
     private static readonly FieldInfo StatusRequested = typeof(TopStatusItem).GetField(
         "isRequesting", BindingFlags.NonPublic | BindingFlags.Instance)!;

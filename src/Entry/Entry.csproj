@@ -8,7 +8,7 @@
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
   </PropertyGroup>
   <ItemGroup>
-    <Reference Include="Witch;Witch.Core;AllScripts;Plugins;Mirror;Mirror.Transports;FizzySteamworks;kcp2k;Newtonsoft.Json;MemoryPack.Core;Loxodon.Framework.Obfuscation;UniTask;Unity.TextMeshPro;UnityEngine.CoreModule;UnityEngine.AudioModule;UnityEngine.IMGUIModule;UnityEngine.UIModule;UnityEngine.UI;UnityEngine.TextRenderingModule;UnityEngine.PhysicsModule;UnityEngine.InputLegacyModule;Unity.InputSystem;DOTween;com.rlabrecque.steamworks.net">
+    <Reference Include="Witch;Witch.Core;AllScripts;Plugins;Mirror;Mirror.Transports;FizzySteamworks;kcp2k;Newtonsoft.Json;MemoryPack.Core;Loxodon.Framework.Obfuscation;UniTask;Unity.TextMeshPro;UnityEngine.CoreModule;UnityEngine.ScreenCaptureModule;UnityEngine.ImageConversionModule;UnityEngine.AudioModule;UnityEngine.IMGUIModule;UnityEngine.UIModule;UnityEngine.UI;UnityEngine.TextRenderingModule;UnityEngine.PhysicsModule;UnityEngine.InputLegacyModule;Unity.InputSystem;DOTween;com.rlabrecque.steamworks.net">
       <HintPath>$(GameManagedDir)/%(Identity).dll</HintPath>
       <Private>false</Private>
     </Reference>
