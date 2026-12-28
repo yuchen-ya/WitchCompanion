@@ -190,13 +190,13 @@ internal sealed partial class Battle
         values.TryGetValue(key, out var value) ? int.Parse(value) : 0;
 
     // The native payment gate uses the uncapped base cost. The actual debit caps the base at four.
-    private static (int required, int debit)? Cost(CardItem card)
+    private static (int required, int debit, bool baseZero)? Cost(CardItem card)
     {
         if (!CardPlayCost.TryReadBase(card.data, out int cost)) return null;
         float multiplier = FightPlayer.Instance.Status.dynamicVariables.TryGetValue("CardCost", out float factor) ? factor : 1f;
         int scaled = (int)(cost * multiplier);
         int extra = Number(card.Vars, "TotalExCost") + Number(card.Vars, "ExCost") + Number(card.Vars, "OnceExCost");
-        return (Math.Max(0, scaled + extra), Math.Max(0, Math.Min(4, scaled) + extra));
+        return (Math.Max(0, scaled + extra), Math.Max(0, Math.Min(4, scaled) + extra), cost == 0);
     }
 
     private static JObject DescribeCard(CardItem card)

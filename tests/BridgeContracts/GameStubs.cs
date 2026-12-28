@@ -8,10 +8,6 @@ namespace WitchCompanion
 {
     internal sealed partial class CompanionDriver
     {
-        private static Task<JObject> CaptureFrame(string id) => Task.FromResult(new JObject
-        {
-            ["request_id"] = id, ["status"] = "ok", ["jpeg"] = "only-this-seat"
-        });
         internal void PressControlButton() => ToggleControl();
         private Func<bool, JObject?>? pendingInspection;
         private JObject Inspect(JObject command) => Receipt((string?)command["request_id"], "ok");
@@ -61,8 +57,9 @@ namespace WitchCompanion
         internal void NotifyMoney() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Money)));
         internal int Money { get; set; }
         internal int MoneyMultiplier => 100;
-        internal float MoneyCal => 1.08f;
+        internal float MoneyCal { get; set; } = 1.08f;
         public int GetSaleProceeds(int price) => Math.Min(price, int.MaxValue - 1 - Money);
+        internal List<DataConfig> relicList { get; } = new();
         internal List<DataConfig> cardList { get; } = new();
         internal List<DataConfig> UnCardList { get; } = new();
         internal int CardTopCount => 1;
@@ -163,6 +160,16 @@ namespace WitchCompanion
 
 namespace Witch.UI.Window
 {
+    internal sealed class RelicItemConfig(WitchCompanion.DataConfig data)
+    {
+        internal WitchCompanion.DataConfig dataConfig => data;
+        internal string Rarity { get; init; } = "2";
+        internal bool IsSelf { get; init; } = true;
+        internal bool canClick { get; init; } = true;
+        internal bool ifEquipped { get; init; } = true;
+        internal bool isActiveAndEnabled { get; init; } = true;
+    }
+
     internal sealed class ShopUI
     {
         internal int Updates { get; private set; }
@@ -191,6 +198,7 @@ namespace UnityEngine
     }
     internal class MonoBehaviour
     {
+        protected static void Destroy(Texture2D frame) => frame.Destroy();
         internal System.Collections.IEnumerator? Coroutine;
         protected void StartCoroutine(System.Collections.IEnumerator routine)
         {

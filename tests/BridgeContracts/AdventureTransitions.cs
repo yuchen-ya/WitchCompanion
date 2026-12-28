@@ -20,6 +20,17 @@ internal static class AdventureTransitionContracts
         Check(!transitions.CanPrepare(state, readyMark: false) && state.Value<bool>("waiting_for_team"),
             "Offered a deck between closing rewards and receiving the ready mark");
 
+        state = new JObject { ["phase"] = "adventure" };
+        Check(AdventureTransitions.CanvasReady(state, curtainVisible: false, blocksRaycasts: false, modalOpen: true) &&
+            state.Value<string>("phase") == "modal" && !state.Value<bool>("animating"),
+            "A full-slot relic purchase on Upper Canvas was mistaken for a map transition");
+        state = new JObject();
+        Check(!AdventureTransitions.CanvasReady(state, curtainVisible: true, blocksRaycasts: false, modalOpen: true) &&
+            state.Value<bool>("animating"), "A dialog bypassed a visible curtain");
+        state = new JObject();
+        Check(!AdventureTransitions.CanvasReady(state, curtainVisible: false, blocksRaycasts: false, modalOpen: false) &&
+            state.Value<bool>("animating"), "Exposed the underlying window before the curtain released the canvas");
+
         var popupQueue = new Queue<string>(["1", "2"]);
         var queues = new Dictionary<string, Queue<string>> { ["ItemShowUI"] = popupQueue };
         state = new JObject();

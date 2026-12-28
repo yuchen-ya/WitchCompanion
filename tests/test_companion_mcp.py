@@ -1101,6 +1101,53 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call("get_history", details=True))["events"], [])
 
     @with_session
+    async def test_stats_follow_local_panel_and_build_without_repeating_unchanged_values(self):
+        stats = {"魔力": [19, 99], "精神": [40, 40], "感知": [39, 39], "幸运": [21, 30]}
+        self.peer.update(phase="shop", decision_id="shop", actions=[dict(kind="leave_shop")])
+        self.peer["player"].update(stats=stats, current_build=dict(attributes=["Wisdom", "Perceive"]))
+        self.host["player"].update(stats={"魔力": [3, 20]}, money=30)
+        self.sync()
+        state = await self.claim()
+        self.assertEqual(state["self"]["stats"], stats)
+        self.assertNotIn("stats", state["host"])
+        for details in (False, True):
+            build = await self.call("get_build", details=details)
+            self.assertEqual(build["stats"], stats)
+            self.assertEqual(build["current_build"]["attributes"], ["Wisdom", "Perceive"])
+        self.host["player"]["money"] -= 10
+        self.sync()
+        delta = await self.call_wire(self.client, "wait_for_change", after_revision=state["revision"], timeout_seconds=1)
+        self.assertNotIn("stats", delta.get("self", {}))
+        stats["魔力"][0] = 20
+        self.sync()
+        update = await self.call_wire(self.client, "wait_for_change", after_revision=delta["revision"], timeout_seconds=1)
+        self.assertEqual(update["self"]["stats"], stats)
+
+    @with_session
+    async def test_chaos_keeps_base_zero_local_to_offer_and_identifies_only_the_exact_relic(self):
+        self.battle()
+        card = dict(definition_id="card_1", cost=0, required_power=0, effect="造成5点伤害。")
+        self.peer["player"].update(statuses=[dict(definition_id="buff_chaos", name="混乱", stacks=1)],
+                                   hand=[dict(card, instance_id=i) for i in ("a2", "a3")])
+        self.peer["actions"].append(dict(kind="play_card", instance_id="a3", targets=["m1"], base_zero=True))
+        self.sync()
+        state = await self.claim()
+        first, second = state["actions"]["play_card"]
+        self.assertNotIn("base_zero", first)
+        self.assertTrue(second["base_zero"])
+        self.assertIn("base_zero", "".join(state["hints"]))
+        sale = dict(kind="sell_relic", instance_id="item", price=70, definition_id="relic_35", name="死灵之书")
+        self.peer.update(in_battle=False, phase="map", decision_id="map", actions=[sale])
+        self.sync()
+        self.assertNotIn("relic_63", "".join((await self.call("get_state"))["hints"]))
+        sale["definition_id"] = "relic_63"
+        self.sync()
+        state = await self.call("get_state")
+        self.assertIn("sell_relic", "".join(state["hints"]))
+        self.assertEqual(state["actions"]["sell_relic"][0]["price"], 70)
+        self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
     async def test_battle_keeps_local_hand_and_build_lookup_without_teammate_draws(self):
         self.battle()
         skill = dict(definition_id="careercard_17", play_blocked_reason="skill_only")
@@ -1726,6 +1773,41 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "command.json").exists())
 
     @with_session
+    async def test_card_waits_for_usable_deck_choice_in_batch_and_on_last_step(self):
+        await self.claim()
+        for count, status in ((2, "partial"), (1, "submitted")):
+            with self.subTest(count=count):
+                self.peer.pop("selection", None)
+                cards = self.card_sequence()
+                self.peer["actions"][0] = dict(kind="play_card", instance_id="a2", definition_id="careercard_12")
+                cards[0].pop("target_id")
+                decision = f"mirror-{count}"
+                self.peer.update(decision_id=decision)
+                self.sync()
+                await self.call("get_state")
+                pending = asyncio.create_task(self.submit(decision, cards=cards[:count]))
+                first = await self.take()
+                self.record_card_play(first)
+                # ActionAfter precedes both the native source check and button layout.
+                self.peer.update(decision_id=None, actions=[])
+                self.sync()
+                self.write("ack", dict(request_id=first["request_id"], status="submitted"))
+                await asyncio.sleep(0.05)
+                self.peer.update(selection="Deck")
+                self.sync()
+                await asyncio.sleep(0.05)
+                self.assertFalse(pending.done())
+                choice = dict(kind="choose_cards", selection_type="Deck", early_finish=True,
+                              min=0, max=1, instance_ids=["a3"])
+                self.peer.update(decision_id=f"choose-{count}", actions=[choice])
+                self.sync()
+                result = await pending
+                self.assertEqual((result["status"], result["reason"]), (status, "selection_required"))
+                self.assertEqual((result["submitted_count"], result["observed_count"]), (1, 1))
+                self.assertEqual(result["actions"]["choose_cards"][0]["min"], 0)
+                self.assertFalse((self.root / "command.json").exists())
+
+    @with_session
     async def test_submit_cards_recovers_lost_ack_and_stops_at_selection(self):
         cards = self.card_sequence() + [dict(instance_id="a4")]
         await self.claim()
@@ -1958,6 +2040,7 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
 
         self.peer.update(phase="deck", decision_id="deck-remove")
         self.sync()
+        self.assertIn("留到商店卖钱", "".join((await self.call("get_state"))["hints"]))
         for decision, action, status in (
             ("remove", remove, "stale"),
             ("deck-remove", dict(kind="decompose_card", instance_id=card["instance_id"]), "stale"),
@@ -2389,6 +2472,100 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.sync()
         self.write("ack", dict(request_id=command["request_id"], status="submitted"))
         self.assertEqual((await pending)["status"], "submitted")
+
+    @with_session
+    async def test_relic_receipt_separates_menu_quote_from_actual_proceeds(self):
+        book = dict(instance_id="book", definition_id="relic_63")
+        other = dict(instance_id="other", definition_id="relic_63")
+        offer = dict(book, kind="sell_relic", price=187, expected_gain=140, zone="unequipped")
+        await self.claim()
+        for case, gain in (("sold", 140), ("moved", 140), ("unexpected", 137)):
+            with self.subTest(case=case):
+                build = dict(relics=[], unequipped=[other, book])
+                self.peer["player"].update(money=830, current_build=build)
+                self.peer.update(phase="relics", decision_id=case, actions=[offer])
+                self.sync()
+                before = await self.call("get_state")
+                row = before["actions"]["sell_relic"][0]
+                self.assertEqual((row["price"], row["expected_gain"]), (187, 140))
+                wrong = await self.call("act", decision_id=case, steps=[dict(ref=row["ref"], price=140)])
+                self.assertEqual(wrong["status"], "stale")
+                task = asyncio.create_task(self.call("act", decision_id=case, steps=[dict(ref=row["ref"], price=187)]))
+                command = await self.take()
+                self.assertEqual((command["instance_id"], command["price"]), ("book", 187))
+                build.update(unequipped=[other], relics=[book] if case == "moved" else [])
+                self.peer["player"]["money"] += gain
+                self.peer.update(decision_id=case + "-after", actions=[dict(kind="close_relics")])
+                self.sync()
+                self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+                result = await task
+                receipt = result["receipts"][0]
+                self.assertEqual(receipt["effect_status"], "observed" if case == "sold" else "unknown")
+                self.assertEqual((receipt["price"], receipt["expected_gain"]), (187, 140))
+                if case == "moved":
+                    self.assertNotIn("money_delta", receipt)
+                else:
+                    self.assertEqual((receipt["money_delta"], receipt["price_delta"]), (gain, gain - 187))
+
+    @with_session
+    async def test_full_relic_purchase_waits_for_modal_and_requires_explicit_choice(self):
+        item = dict(instance_id="salt", definition_id="relic_4")
+        buy = dict(item, kind="buy", type="Relic", price=298, destination="unequipped", requires_confirmation=True)
+        self.peer["player"]["money"] = 719
+        self.peer.update(phase="shop", decision_id="full", actions=[buy])
+        self.sync()
+        view = await self.claim()
+        self.assertIn("满槽", "".join(view["hints"]))
+        pending = asyncio.create_task(self.submit("full", action=buy))
+        request = await self.take()
+        self.peer.update(phase="modal", animating=True, actions=[], decision_id=None)
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        await asyncio.sleep(0.05)
+        self.assertFalse(pending.done())
+        text = "你的遗物数量已达上限，购买会自动放入仓库，是否购买"
+        confirm = dict(kind="confirm", instance_id="dialog", text=text, price=298, item=item, destination="unequipped")
+        cancel = dict(kind="cancel", instance_id="dialog", text=text)
+        self.peer.update(confirmation=text, animating=False, decision_id="popup", actions=[confirm, cancel])
+        self.sync()
+        popup = await pending
+        self.assertEqual((popup["phase"], popup["confirmation"], popup["self"]["money"]), ("modal", text, 719))
+        self.assertEqual(popup["actions"]["confirm"], [dict(ref="confirm1", price=298,
+                          item=dict(definition_id="relic_4"), destination="unequipped")])
+        self.assertEqual(popup["actions"]["cancel"], [dict(ref="cancel1")])
+        wrong = await self.submit("popup", action=confirm | dict(price=297))
+        self.assertEqual(wrong["status"], "stale")
+        self.assertFalse((self.root / "command.json").exists())
+        pending = asyncio.create_task(self.submit("popup", action=confirm))
+        request = await self.take()
+        self.assertEqual((request["kind"], request["price"]), ("confirm", 298))
+        self.peer["player"]["money"] = 421
+        self.peer.pop("confirmation")
+        self.peer.update(phase="shop", decision_id="paid", actions=[dict(kind="leave_shop")])
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        after = await pending
+        self.assertEqual((after["self"]["money"], after["phase"]), (421, "shop"))
+        self.assertNotIn("confirmation", after)
+        self.assertNotIn("confirm", after["actions"])
+
+    @with_session
+    async def test_relic_warning_can_cancel_when_purchase_no_longer_valid(self):
+        cancel = dict(kind="cancel", instance_id="dialog", text="是否购买")
+        self.peer["player"]["money"] = 421
+        self.peer.update(phase="modal", confirmation=cancel["text"], decision_id="warning", actions=[cancel])
+        view = await self.claim()
+        self.assertEqual(view["actions"], {"cancel": [{"ref": "cancel1"}]})
+        pending = asyncio.create_task(self.call("act", decision_id="warning", steps=["cancel1"]))
+        request = await self.take()
+        self.assertEqual(request["kind"], "cancel")
+        self.assertNotIn("price", request)
+        self.peer.pop("confirmation")
+        self.peer.update(phase="shop", decision_id="back", actions=[dict(kind="leave_shop")])
+        self.sync()
+        self.write("ack", dict(request_id=request["request_id"], status="submitted"))
+        after = await pending
+        self.assertEqual((after["self"]["money"], after["phase"]), (421, "shop"))
 
     @with_session
     async def test_stale_relic_sale_allows_map_ready_on_fresh_decision(self):
@@ -2998,6 +3175,97 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "command.json").exists())
 
     @with_session
+    async def test_wait_until_decision_skips_map_housekeeping_and_wakes_once_for_ready(self):
+        deck = dict(kind="open_deck")
+        self.peer.update(phase="adventure", waiting_for_team=True, actions=[])
+        before = await self.claim()
+        options = dict(until_decision=True, timeout_seconds=0)
+        self.peer.update(decision_id="after-shop", actions=[deck])
+        self.host["player"]["money"] = 20
+        self.sync()
+        waiting = await self.call("wait_for_change", after_revision=before["revision"], **options)
+        self.assertTrue(waiting["timed_out"])
+        self.assertEqual(waiting["actions"], dict(other=["open_deck"]))
+        self.assertEqual(waiting["host"]["money"], 20)
+
+        self.peer.update(phase="map", decision_id="map", options=[dict(slot="A", text=None)],
+                         actions=[deck, dict(kind="sell_relic", instance_id="r1", price=5),
+                                  dict(kind="unequip_relic", instance_id="r1")])
+        self.sync()
+        route = await self.call("wait_for_change", after_revision=waiting["revision"], **options)
+        self.assertTrue(route["timed_out"])
+        self.assertEqual(route["map_nodes"], {"A": None})
+        self.assertEqual((await self.call("get_state", raw=True))["raw"]["actions"], self.peer["actions"])
+        self.peer["options"][0]["text"] = "森林"
+        self.sync()
+        changed = await self.call("wait_for_change", after_revision=route["revision"], timeout_seconds=0)
+        self.assertFalse(changed["timed_out"])
+        self.assertEqual(changed["map_nodes"], {"A": "森林"})
+
+        self.peer["actions"].append(dict(kind="map_ready"))
+        self.sync()
+        await self.call("get_build")  # A read can observe the new decision before the waiter polls.
+        self.host["player"]["money"] = 10
+        self.sync()
+        ready = await self.call("wait_for_change", after_revision=changed["revision"], **options)
+        self.assertFalse(ready["timed_out"])
+        self.assertIn("map_ready", ready["actions"]["other"])
+        self.peer["options"][0]["text"] = "营地"
+        self.sync()
+        quiet = await self.call("wait_for_change", after_revision=ready["revision"], **options)
+        self.assertTrue(quiet["timed_out"])
+        self.assertGreater(quiet["revision"], ready["revision"])
+        self.peer.update(phase="event", decision_id="event", actions=[dict(kind="advance_dialogue")])
+        self.sync()
+        event = await self.call("wait_for_change", after_revision=quiet["revision"], **options)
+        self.assertFalse(event["timed_out"])
+        self.assertEqual(event["decision_id"], "event")
+
+    @with_session
+    async def test_wait_until_decision_wakes_once_for_book_sale_while_waiting_for_host(self):
+        self.peer.update(phase="map", decision_id="map", actions=[dict(kind="open_deck")])
+        before = await self.claim()
+        options = dict(until_decision=True, timeout_seconds=0)
+        self.peer["actions"].append(dict(kind="sell_relic", definition_id="relic_63", instance_id="book", price=7))
+        self.sync()
+        sale = await self.call("wait_for_change", after_revision=before["revision"], **options)
+        self.assertFalse(sale["timed_out"])
+        self.host["player"]["money"] = 15
+        self.sync()
+        unchanged = await self.call("wait_for_change", after_revision=sale["revision"], **options)
+        self.assertTrue(unchanged["timed_out"])
+
+    @with_session
+    async def test_wait_until_decision_tracks_battle_targets_and_new_windows(self):
+        self.battle()
+        state = await self.claim()
+        options = dict(until_decision=True, timeout_seconds=0)
+        self.peer["recent_emotes"] = [dict(source="companion", name="挥手", seq=1)]
+        self.sync()
+        own = await self.call("wait_for_change", after_revision=state["revision"], **options)
+        self.assertTrue(own["timed_out"])
+        self.peer["actions"][0]["targets"] = ["m2"]
+        self.sync()
+        targets = await self.call("wait_for_change", after_revision=own["revision"], **options)
+        self.assertFalse(targets["timed_out"])
+        self.assertEqual(targets["actions"]["play_card"][0]["targets"], ["m2"])
+        self.peer.update(decision_id="d2", animating=True)
+        self.sync()
+        fresh = await self.call("wait_for_change", after_revision=targets["revision"], **options)
+        self.assertFalse(fresh["timed_out"])
+        self.assertEqual(fresh["decision_id"], "d2")
+        self.peer["animating"] = False
+        self.sync()
+        settled = await self.call("wait_for_change", after_revision=fresh["revision"], **options)
+        self.assertFalse(settled["timed_out"])
+        self.host["restart_requested"] = True
+        self.peer.update(decision_id=None, actions=[])
+        self.sync()
+        restart = await self.call("wait_for_change", after_revision=settled["revision"], **options)
+        self.assertFalse(restart["timed_out"])
+        self.assertTrue(restart["restart_requested"])
+
+    @with_session
     async def test_wait_until_decision_skips_incomplete_battle_updates_and_returns_on_disconnect(self):
         self.battle()
         self.peer.update(decision_id=None, actions=[])
@@ -3030,13 +3298,12 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         waiter = asyncio.create_task(self.call("wait_for_change", after_revision=drawing["revision"],
                                               until_decision=True, timeout_seconds=2))
         self.assertEqual((await self.call("get_state"))["revision"], drawing["revision"])
-        self.peer["decision_id"] = "ready"
         self.peer["player"]["hand_ready"] = True
         self.sync()
         ready = await waiter
         self.assertFalse(ready["timed_out"])
         self.assertTrue(ready["decision_ready"])
-        self.assertEqual((ready["decision_id"], ready["actions"]), ("ready", dict(play_card=[dict(ref="c1", targets=["m1"])])))
+        self.assertEqual((ready["decision_id"], ready["actions"]), ("drawing", dict(play_card=[dict(ref="c1", targets=["m1"])])))
 
         waiter = asyncio.create_task(self.call("wait_for_change", after_revision=ready["revision"],
                                               until_decision=True, timeout_seconds=2))

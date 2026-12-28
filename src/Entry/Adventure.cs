@@ -23,7 +23,7 @@ internal sealed partial class Adventure
     private const int RelicSlots = 6;
     private readonly Dictionary<(string, string?), Func<JObject, string>> bindings = new();
     private JArray offers = null!;
-    private GameObject? purchaseDialog;
+    private (GameObject Window, RoleTable Buyer)? purchaseDialog;
     private DeckUI? enchantSelector;
     private ShopItem? pendingPurchase;
     private DataConfig? pendingItem;
@@ -32,6 +32,7 @@ internal sealed partial class Adventure
     private int relicChangeFrame = -1;
     private readonly HashSet<Transform> claimed = new();
     private BattleRewardsUI? rewardsPanel;
+    private CardChoiceUI? openedCardGroup;
     private readonly JArray cardGroups = new();
     private GameExitUI? settlement;
     private readonly AdventureTransitions transitions = new();
@@ -122,14 +123,17 @@ internal sealed partial class Adventure
             return;
         }
         if (PlayerManager.Instance == null || PlayerManager.Instance.isServer != host) return;
-        // UIManager removes the curtain before OnDestroy releases the canvas.
-        if (Open<CurtainTurnUI>() != null || !UIManager.Instance.canvasTf.GetComponent<CanvasGroup>().blocksRaycasts)
-        {
-            state["animating"] = true;
-            return;
-        }
+        var window = UIManager.Instance.WindowObj;
+        if (!AdventureTransitions.CanvasReady(state, Open<CurtainTurnUI>() != null,
+            UIManager.Instance.canvasTf.GetComponent<CanvasGroup>().blocksRaycasts, window != null)) return;
         if (UIManager.Instance.InputObj != null || Open<SettingUI>() != null ||
             Open<BackpackUI>() != null || Open<DictionaryUI>() != null) return;
+        if (window != null)
+        {
+            ConfirmPurchase(state, window);
+            return;
+        }
+        purchaseDialog = null;
         if (Open<GameExitUI>() is { } exit)
         {
             state["phase"] = "settlement";
@@ -139,13 +143,6 @@ internal sealed partial class Adventure
                 Offer("finish_run", () => settlement = exit, Option(exit, "确认结算并返回主菜单"));
             return;
         }
-        if (UIManager.Instance.WindowObj != null)
-        {
-            state["phase"] = "modal";
-            ConfirmPurchase(state);
-            return;
-        }
-        purchaseDialog = null;
         if (Open<ItemShowUI>() is { } popup)
         {
             state["phase"] = "item";
@@ -206,7 +203,15 @@ internal sealed partial class Adventure
         if (Open<CardChoiceUI>() is { } choice)
         {
             state["phase"] = "card_reward";
+            // Select adds the card immediately, but closes this panel after its exit animation.
+            if (claimed.Contains(choice.transform))
+            {
+                state["animating"] = true;
+                return;
+            }
             CardReward(choice, state);
+            if (choice == openedCardGroup && rewardsPanel != null && cardGroups.Count != 0 && state["card_reward"] != null)
+                state["after_card_reward_cards"] = cardGroups.DeepClone();
             return;
         }
         if (Open<BattleRewardsUI>() is { } rewards)
@@ -227,6 +232,7 @@ internal sealed partial class Adventure
                 return;
             }
             rewardsPanel = rewards;
+            openedCardGroup = null;
             cardGroups.Clear();
             if (rewards.itemList == null) return;
             state["card_rewards_remaining"] = rewards.CardCount;
@@ -240,7 +246,8 @@ internal sealed partial class Adventure
                 bool card = item.RewardType == "Bless" &&
                     item.transform.Find("Normal/texts/Icon").GetComponent<Image>().sprite == rewards.cardIcon;
                 reward["reward_type"] = card ? "Card" : item.RewardType;
-                if (card) cardGroups.Add(Option(item, (string)reward["text"]!));
+                var group = card ? Option(item, (string)reward["text"]!) : null;
+                if (group != null) cardGroups.Add(group);
                 if (item.dataConfig != null) reward["definition_id"] = item.dataConfig.data["Id"];
                 if (item.RewardType == "Relic") reward["destination"] = RelicDestination;
                 if (item.RewardType == "Money" && int.TryParse(item.itemDescription, out int displayed))
@@ -255,6 +262,12 @@ internal sealed partial class Adventure
                 {
                     claimed.Add(item.transform);
                     button.onClick.Invoke();
+                    if (group != null)
+                    {
+                        // Only the other groups seen on this same reward panel can follow a pick.
+                        group.Remove();
+                        openedCardGroup = Open<CardChoiceUI>();
+                    }
                 }, reward, () => !card || Open<CardChoiceUI>() != null);
             }
             if (rewards.CardCount == 0)
@@ -304,7 +317,7 @@ internal sealed partial class Adventure
             }
             if (shop is DestinyTreeUI && Blessing(shop.transform, state)) return;
             Shop(shop, state);
-            TopBarRelics();
+            EquippedRelics(shop);
         }
         else if (Open<EventUI>() is { } encounter)
         {
@@ -347,7 +360,7 @@ internal sealed partial class Adventure
             }
             state["options"] = route;
             Map(map, host);
-            TopBarRelics();
+            EquippedRelics();
         }
         else if (!transitions.CanPrepare(state, ReadyMarkVisible())) return;
         OpenDeck();
@@ -399,8 +412,13 @@ internal sealed partial class Adventure
             if (!button.isActiveAndEnabled || !button.IsInteractable())
                 face["blocked_reason"] = "button_disabled";
             else if (!full)
-                Offer("choose_reward", button.onClick.Invoke, BuildSnapshot.Definition(data),
-                    () => role.UnCardList.Count == count + 1 && role.UnCardList.Contains(data));
+                Bind("choose_reward", BuildSnapshot.Definition(data), _ =>
+                {
+                    button.onClick.Invoke();
+                    if (role.UnCardList.Count != count + 1 || !role.UnCardList.Contains(data)) return false;
+                    claimed.Add(choice.transform);
+                    return true;
+                });
         }
         ButtonAt(choice.transform, "Button", "skip_reward", accepted: () => Open<CardChoiceUI>() != choice);
         OpenDeck();
@@ -501,15 +519,17 @@ internal sealed partial class Adventure
         ReferenceEquals(pendingItem, pendingPurchase.dataConfig) && pendingPurchase.itemPrice == pendingPrice &&
         RoleTable.Instance.Money >= pendingPrice && Enabled(pendingPurchase.transform.Find("val").GetComponent<ButtonManager>());
 
-    private void ConfirmPurchase(JObject state)
+    private void ConfirmPurchase(JObject state, GameObject window)
     {
-        // Only the relic capacity warning opened by our own purchase may be confirmed.
-        if (purchaseDialog == null || UIManager.Instance.WindowObj != purchaseDialog) return;
-        var dialog = purchaseDialog.GetComponent<ModalWindowManager>();
+        // Reclaiming control can resume this native dialog, never a replacement or another buyer's.
+        if (purchaseDialog is not { } purchase || !ReferenceEquals(window, purchase.Window) ||
+            !ReferenceEquals(RoleTable.Instance, purchase.Buyer)) return;
+        var dialog = window.GetComponent<ModalWindowManager>();
         // The native tween populates the warning text after creating the modal.
-        if (!dialog.isOn || string.IsNullOrWhiteSpace(dialog.descriptionText)) return;
+        if (!dialog.isActiveAndEnabled || !dialog.isOn || string.IsNullOrWhiteSpace(dialog.descriptionText)) return;
         state["confirmation"] = dialog.descriptionText;
-        if (Pending(Open<ShopUI>()) && Enabled(dialog.confirmButton))
+        if (Pending(Open<ShopUI>()) && pendingPurchase!.isActiveAndEnabled && pendingPurchase.ItemType == "Relic" &&
+            Enabled(dialog.confirmButton))
         {
             var details = Option(dialog, dialog.descriptionText);
             details["price"] = pendingPrice;
@@ -610,11 +630,13 @@ internal sealed partial class Adventure
             item["price"] = slot.itemPrice;
             item["type"] = slot.ItemType;
             if (slot.ItemType == "EnchTag") item["preview_only"] = true;
+            bool requiresConfirmation = false;
             if (slot.ItemType == "Relic")
             {
                 item["destination"] = RelicDestination;
                 // ShopItem only asks the first time the six slots are full, even after a cancellation.
-                item["requires_confirmation"] = role.relicList.Count >= RelicSlots && (bool)FirstRelicWarning.GetValue(null)!;
+                requiresConfirmation = role.relicList.Count >= RelicSlots && (bool)FirstRelicWarning.GetValue(null)!;
+                item["requires_confirmation"] = requiresConfirmation;
             }
             inventory.Add(item);
             if (!Enabled(button) || !slot.canClick || slot.itemPrice < 0 || role.Money < slot.itemPrice ||
@@ -635,9 +657,10 @@ internal sealed partial class Adventure
                     return enchantSelector != null && (int)role.Money == money;
                 }
                 if (random) return role.BuyBlessCount > previousCount;
-                if (slot.ItemType == "Relic" && UIManager.Instance.WindowObj != null)
+                // TryBuy consumes firstBuy synchronously when opening the capacity warning.
+                if (requiresConfirmation && !(bool)FirstRelicWarning.GetValue(null)! && UIManager.Instance.WindowObj != null)
                 {
-                    purchaseDialog = UIManager.Instance.WindowObj;
+                    purchaseDialog = (UIManager.Instance.WindowObj, role);
                     return true;
                 }
                 bool owned = slot.ItemType switch
@@ -794,10 +817,8 @@ internal sealed partial class Adventure
         return accepted() ? "submitted" : "unconfirmed";
     }
 
-    private void SellRelic(Item item, RoleTable role, string zone, Action openMenu)
+    private void SellRelic(Item item, RoleTable role, string zone, int rarity, Action openMenu)
     {
-        // The native button itself parses this field. A localized tooltip can replace it with text.
-        if (!int.TryParse(item.Rarity, out int rarity) || item.floatingWindow.gameObject.activeSelf) return;
         var data = item.dataConfig;
         var option = BuildSnapshot.Definition(data);
         option["zone"] = zone;
@@ -813,17 +834,22 @@ internal sealed partial class Adventure
         });
     }
 
-    private void TopBarRelics()
+    private void EquippedRelics(ShopUI? shop = null)
     {
         var role = RoleTable.Instance;
-        if (Open<TopBarUI>() is not { } bar || !ReferenceEquals(bar.roleTable, role) ||
-            bar.RelicList == null || GameObject.Find("Breaks") != null) return;
-        foreach (var item in bar.RelicList.GetComponentsInChildren<RelicItemConfig>())
+        if (role.relicList.Count == 0 || GameObject.Find("Breaks") != null) return;
+        // ShopUI.UpdateSellRelic populates a separate row even when the top bar is hidden.
+        var backpack = shop != null && shop.TopRelicPrefab != null
+            ? shop.TopRelicPrefab.transform.parent.GetComponentsInChildren<RelicItemConfig>()
+            : Array.Empty<RelicItemConfig>();
+        var topBar = Open<TopBarUI>() is { } bar && ReferenceEquals(bar.roleTable, role) && bar.RelicList != null
+            ? bar.RelicList.GetComponentsInChildren<RelicItemConfig>()
+            : Array.Empty<RelicItemConfig>();
+        foreach (var (item, rarity) in TradeRules.EquippedRelics(role, backpack, topBar))
         {
+            if (item.floatingWindow.gameObject.activeSelf) continue;
             var data = item.dataConfig;
-            if (!item.IsSelf || !item.canClick || !item.ifEquipped || !item.isActiveAndEnabled ||
-                data == null || !role.relicList.Contains(data) || item.floatingWindow.gameObject.activeSelf) continue;
-            SellRelic(item, role, "relics", item.ShowFloatingWindow);
+            SellRelic(item, role, "relics", rarity, item.ShowFloatingWindow);
             var option = BuildSnapshot.Definition(data);
             option["destination"] = "unequipped";
             option["text"] = "卸到个人备用区，重新装备需在营地操作";
@@ -858,7 +884,8 @@ internal sealed partial class Adventure
             bool remove = item.transform.parent == equipped;
             if (!remove && item.transform.parent != spare) continue;
             if (!(remove ? role.relicList : role.WithoutArmedRelicList).Contains(item.dataConfig)) continue;
-            SellRelic(item, role, remove ? "relics" : "unequipped", () => box.ShowFloatingWindow(item));
+            if (!item.floatingWindow.gameObject.activeSelf && int.TryParse(item.Rarity, out int rarity))
+                SellRelic(item, role, remove ? "relics" : "unequipped", rarity, () => box.ShowFloatingWindow(item));
             if (!remove && role.relicList.Count >= RelicSlots) continue;
             Transform target = remove ? spare : equipped;
             var slot = target.parent.GetComponent<SwapContentIdentity>();

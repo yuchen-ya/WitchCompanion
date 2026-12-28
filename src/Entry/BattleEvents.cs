@@ -33,6 +33,7 @@ internal sealed partial class Battle
     private (SkillItem Skill, string RequestId)? requestedSkill;
     private ((DataConfig relic, int count)[] protocols, int power, int hp)? attempt;
     private DeckUI? deckSelection;
+    private readonly BattleDeckSelection deckRequest = new();
     private int deckOpenedFrame;
     private List<IDataConfig>? deckPicks;
     private int deckCount;
@@ -71,6 +72,7 @@ internal sealed partial class Battle
         requestedSkill = null;
         attempt = null;
         deckSelection = null;
+        deckRequest.Clear();
         deckPicks = null;
     }
 
@@ -116,6 +118,7 @@ internal sealed partial class Battle
         {
             started = Time.realtimeSinceStartupAsDouble;
             round++;
+            deckRequest.Clear();
             ended = ending = canAct = false;
             var local = FightPlayer.Instance;
             if (local == null) return;
@@ -152,6 +155,7 @@ internal sealed partial class Battle
         });
         config.AddMethodHookAfter(typeof(DeckUI), nameof(DeckUI.CreateDeckMenuForSelect), context =>
         {
+            deckRequest.Clear();
             deckSelection = (DeckUI)context.Target;
             deckOpenedFrame = Time.frameCount;
             deckCount = (int)context.Arguments[0];
@@ -386,6 +390,8 @@ internal sealed partial class Battle
         if (!pending.Remove(data, out var prior)) return;
         refreshRequested = true;
         var submission = events[prior.Seq - 1];
+        // Instant only queues its UseScript in buff_timelock at ActionAfter.
+        if (submission["deferred"] == null) deckRequest.Observe(data.data, Time.frameCount);
         entry["instance_id"] = submission["instance_id"];
         entry["kind"] = submission["kind"];
         if (submission["card_id"] != null) entry["card_id"] = submission["card_id"];

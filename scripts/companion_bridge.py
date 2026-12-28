@@ -12,7 +12,9 @@ import time
 from typing import Literal, get_args
 from uuid import uuid4
 
-from companion_compact import action_refs, choice_refs, compact_build, compact_history, compact_snapshot, decision_ref
+from companion_compact import (
+    CHAOS_RELIC, action_refs, choice_refs, compact_build, compact_history, compact_snapshot, decision_ref,
+)
 import knowledge
 
 
@@ -37,13 +39,17 @@ REMOVAL_PHASES = {
 ACK_SECONDS = 3
 SNAPSHOT_LIFETIME_MS = 5000
 NEXT_CARD_SECONDS = 2
+REWARD_SECONDS = 3
 PLAYS = {"play_card", "use_skill"}
+ADVENTURE_EFFECTS = {"move_card", "choose_reward", "eat_food", "decompose_card", "sell_relic"}
 FOLLOWUP_ACTIONS = {"play_card", "use_skill", "choose_cards", "overclock", "eat_food", "finish_rewards",
+                    "buy", "confirm", "cancel", "sell_relic",
                     "open_deck", "close_deck", "move_card", "decompose_card", "choose_enchant_card", "choose_encounter"}
 SOCIAL_REQUESTS = {"send_message", "send_emote"}
 INSPECTIONS = {"get_piles": "piles", "get_teammates": "teammates"}
 PRIVATE_PANELS = {
     "after_blessing_cards": "blessing",
+    "after_card_reward_cards": "card_reward",
     "card_reward": "card_reward", "card_rewards_remaining": "rewards",
     "deck_blockers": "deck", "enchantment": "card_selection",
 }
@@ -198,14 +204,50 @@ def check_action(actions, action):
     return None
 
 
+def decompositions_fit(state, offers):
+    player = state[state["seat"]]
+    build = player.get("current_build") or {}
+    if not {"deck", "reserve"} <= build.keys() or sum(row["price"] for row in offers) > player.get("money", -1):
+        return False
+    removing = sum(row.get("zone") == "deck" for row in offers)
+    if removing and ("deck_min" not in player or len(build["deck"]) - removing < player["deck_min"]):
+        return False
+    for offer in offers:
+        zone = offer.get("zone")
+        if zone not in ("deck", "reserve"):
+            return False
+        matches = [card for card in build[zone] if card.get("instance_id") == offer["instance_id"]]
+        if len(matches) != 1 or any(matches[0].get(key) != offer.get(key) for key in ("definition_id", "seal")):
+            return False
+    return True
+
+
+def reward_plan(state, offers):
+    for i, row in enumerate(offers):
+        if row["kind"] == "acknowledge_item":
+            if not i or offers[i - 1].get("reward_type") != "Relic":
+                return False
+        elif row["kind"] == "finish_rewards":
+            # The native close button can discard unclaimed money, relics or blessings.
+            return (i == len(offers) - 1 and state.get("card_rewards_remaining") == 0
+                    and all(action in offers for action in state["actions"]))
+        elif row["kind"] != "choose_reward" or row.get("reward_type") not in ("Money", "Relic"):
+            return (i == len(offers) - 1 and row["kind"] == "choose_reward"
+                    and row.get("reward_type") in ("Bless", "Card"))
+    return True
+
+
 def resolve_plan(state, steps):
     """Resolve exactly once, against the same ordered offers used for display."""
+    if not 1 <= len(steps) <= 8:
+        return [], [], "rejected"
     refs = action_refs(state["actions"])
     if state.get("phase") == "deck":
         refs["map_ready"] = {"kind": "map_ready"}
-    if state.get("phase") == "blessing":
+    if state.get("phase") in ("blessing", "rewards"):
         refs["acknowledge_item"] = {"kind": "acknowledge_item"}
-        for group in state.get("after_blessing_cards", []):
+    if state.get("phase") in ("blessing", "card_reward"):
+        for group in state.get(f"after_{state['phase']}_cards", []):
             refs[group["ref"]] = dict(kind="choose_reward", reward_type="Card", instance_id=group["instance_id"],
                                       text=group["text"])
     plan = []
@@ -232,24 +274,30 @@ def resolve_plan(state, steps):
             return [], [], failure
         plan.append(action)
         offers.append(offer)
-    if not plan or check_action(state["actions"], plan[0]):
+    if check_action(state["actions"], plan[0]):
         return [], [], "rejected"
     if len(plan) == 1:
         return plan, offers, None
     kinds = [a["kind"] for a in plan]
-    if len({(a["kind"], a.get("instance_id")) for a in plan}) != len(plan):
+    unique = [(a["kind"], a.get("instance_id")) for a in plan if a["kind"] != "acknowledge_item"]
+    if len(set(unique)) != len(unique):
         return [], [], "rejected"
     if state.get("in_battle"):
         allowed = (all(kind in PLAYS for kind in kinds[:-1])
                    and (kinds[-1] in PLAYS or offers[-1] == {"kind": "end_turn"}))
+    elif state["phase"] == "rest":
+        allowed = all(kind == "eat_food" for kind in kinds)
+    elif state["phase"] == "deck" and kinds[0] == "decompose_card":
+        allowed = all(kind == "decompose_card" for kind in kinds) and decompositions_fit(state, offers)
     elif state["phase"] == "deck":
         count = kinds.count("move_card")
         allowed = kinds[:count] == ["move_card"] * count and kinds[count:] in (
             [], ["close_deck"], ["close_deck", "map_ready"])
     elif state["phase"] == "rewards":
-        allowed = (all(kind == "choose_reward" for kind in kinds)
-                   and all(row.get("reward_type") in ("Money", "Relic") for row in offers[:-1])
-                   and offers[-1].get("reward_type") in ("Money", "Relic", "Bless", "Card"))
+        allowed = reward_plan(state, offers)
+    elif state["phase"] == "card_reward":
+        allowed = (kinds == ["choose_reward", "choose_reward"]
+                   and any(group["ref"] == steps[-1]["ref"] for group in state.get("after_card_reward_cards", [])))
     elif state["phase"] == "blessing":
         allowed = (kinds == ["choose_reward", "acknowledge_item"] or
                    kinds == ["choose_reward", "acknowledge_item", "choose_reward"]
@@ -259,17 +307,50 @@ def resolve_plan(state, steps):
     return (plan, offers, None) if allowed else ([], [], "rejected")
 
 
-def adventure_evidence(prior, state, action, offer):
+def adventure_evidence(prior, state, action):
     """Use changes in this seat's build only. A missing offer alone proves no gain."""
     before, after = prior[prior["seat"]], state[state["seat"]]
     result = {"effect_status": "unknown"}
     if (not before or not after or state.get("run_id") != prior["run_id"] or not state["seat_claimed"]
             or not state["connected"] or state.get("battle_id") != prior.get("battle_id")):
         return result
+    kind = action["kind"]
+    offer = find_action(prior["actions"], action)
+    if kind == "sell_relic":
+        if "expected_gain" in offer:
+            result["expected_gain"] = offer["expected_gain"]
+        if "money" not in before or "money" not in after or prior.get("adventure_id") != state.get("adventure_id"):
+            return result
+        # A wallet change alone is not evidence that the quoted instance was sold.
+        old = before.get("current_build") or {}
+        new = after.get("current_build") or {}
+        instance = action["instance_id"]
+        source = offer.get("zone")
+        if source not in old or not any(item.get("instance_id") == instance for item in old[source]):
+            return result
+        for zone in ("relics", "unequipped"):
+            if zone not in new or any(item.get("instance_id") == instance for item in new[zone]):
+                return result
+        gain = after["money"] - before["money"]
+        result["money_delta"] = gain
+        if gain != action["price"]:
+            result["price_delta"] = gain - action["price"]
+        if gain == offer.get("expected_gain"):
+            result["effect_status"] = "observed"
+        return result
+    if kind == "eat_food":
+        # Food healing is quoted again after every meal. Use the offer actually clicked.
+        if (state.get("phase") != "rest" or not state["decision_ready"] or state.get("animating")
+                or any(row.get("instance_id") == action["instance_id"] for row in state["actions"])
+                or not all(key in before and key in after for key in ("hp", "max_hp"))):
+            return result
+        result.update(hp_delta=after["hp"] - before["hp"], max_hp_delta=after["max_hp"] - before["max_hp"])
+        if result["hp_delta"] == offer.get("hp_gain") and result["max_hp_delta"] == offer.get("max_hp_gain"):
+            result["effect_status"] = "observed"
+        return result
     for field in ("money", "deck_count", "reserve_count"):
         if field in after:
             result[field] = after[field]
-    kind = action["kind"]
     zone = offer.get("destination")
     if kind == "choose_reward":
         if prior["phase"] == "card_reward":
@@ -288,6 +369,19 @@ def adventure_evidence(prior, state, action, offer):
             return result
     old = before.get("current_build") or {}
     new = after.get("current_build") or {}
+    if kind == "decompose_card":
+        if "money" not in before or "money" not in after or not decompositions_fit(prior, [offer]):
+            return result
+        result["money_delta"] = after["money"] - before["money"]
+        if result["money_delta"] != -action["price"]:
+            return result
+        for area in ("deck", "reserve"):
+            if area not in new or any(card.get("instance_id") == action["instance_id"] for card in new[area]):
+                return result
+            if len(new[area]) != len(old[area]) - (area == offer["zone"]):
+                return result
+        result["effect_status"] = "observed"
+        return result
     if not zone or zone not in old or zone not in new:
         return result
     added = [item for item in new[zone] if item not in old[zone]]
@@ -305,6 +399,12 @@ def adventure_evidence(prior, state, action, offer):
             return result
     result.update(effect_status="observed", destination=zone, received=item)
     return result
+
+
+def passive_map_action(action):
+    if action["kind"] == "sell_relic":
+        return action.get("definition_id") != CHAOS_RELIC
+    return action["kind"] in ("open_deck", "unequip_relic")
 
 
 class CompanionBridge:
@@ -329,6 +429,7 @@ class CompanionBridge:
         self.pair_expires_ms = None
         self.run = None
         self.observed_run = None
+        self.decision_revision = 0
         self.social_revision = 0
         self.last_message = self.last_emote = None
         self.last_decision = None
@@ -451,10 +552,9 @@ class CompanionBridge:
                     continue
                 if state.get("phase") == phase and field in local:
                     state[field] = local[field]
-        if "after_blessing_cards" in state:
-            state["after_blessing_cards"] = [
-                dict(card, ref=f"reward_card{i}") for i, card in enumerate(state["after_blessing_cards"], 1)
-            ]
+        for key in ("after_blessing_cards", "after_card_reward_cards"):
+            if key in state:
+                state[key] = [dict(card, ref=f"reward_card{i}") for i, card in enumerate(state[key], 1)]
         state[self.seat] = player
         state[self.other] = teammate(peer.get("player")) if synced else None
         buttons = local.get("emotes")
@@ -513,6 +613,16 @@ class CompanionBridge:
             or (state[self.seat] or {}).get("hand_ready") is not False
         )
         if state != self.state:
+            # The top bar stays usable while the host shops or fills the map.
+            # Keep its offers legal without treating them as a reason to wake.
+            if not state["decision_ready"] or (
+                    state.get("phase") in ("map", "adventure") and all(map(passive_map_action, state["actions"]))):
+                self.decision_revision = 0
+            # A native window can keep its ID while targets change or a hand finishes drawing.
+            elif (not self.decision_revision or state["decision_id"] != self.state["decision_id"]
+                  or state["actions"] != self.state["actions"]
+                  or (state["in_battle"] and self.state.get("animating") and not state.get("animating"))):
+                self.decision_revision = self.revision + 1
             # A temporarily absent snapshot must not make an old greeting look new.
             if state.get("messages") and state["messages"][-1] != self.last_message:
                 self.last_message = state["messages"][-1]
@@ -586,6 +696,8 @@ class CompanionBridge:
         build = dict(run_id=self.state.get("run_id"), seat=self.seat,
                      current_build=player.get("current_build"), starting_build=player.get("starting_build"),
                      enabled_packs=self.state.get("enabled_packs"))
+        if "stats" in player:
+            build["stats"] = player["stats"]
         return build if details else compact_build(build, self.index)
 
     async def get_screenshot(self):
@@ -654,9 +766,10 @@ class CompanionBridge:
                                        for player in result["teammates"]]
             return result | knowledge.get_definitions(self.index, knowledge.snapshot_ids(result))
 
-    def _wake_for_decision(self, run):
+    def _wake_for_decision(self, run, after_revision):
         state = self.state
-        return (state["decision_ready"] or not state["connected"] or not state["seat_claimed"]
+        return (self.decision_revision > after_revision or self.social_revision > after_revision
+                or not state["connected"] or not state["seat_claimed"]
                 or state.get("run_id") != run or state.get("restart_requested"))
 
     async def wait(self, after_revision, timeout_seconds, until_decision=False):
@@ -668,7 +781,7 @@ class CompanionBridge:
             if self.state.get("reason") == "disconnected":
                 return self._snapshot(timed_out=False)
             if (changed and self.state.get("snapshot_status") != "unavailable"
-                    and (not until_decision or self._wake_for_decision(run) or self.social_revision > after_revision)):
+                    and (not until_decision or self._wake_for_decision(run, after_revision))):
                 return self._snapshot(timed_out=False)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -767,7 +880,7 @@ class CompanionBridge:
             if kind in ("end_turn", "map_ready"):
                 wait_ms = 10000
             elif kind == "choose_reward":
-                wait_ms = 3000
+                wait_ms = REWARD_SECONDS * 1000
             else:
                 wait_ms = NEXT_CARD_SECONDS * 1000 if kind in FOLLOWUP_ACTIONS else 0
         if not wait_ms:
@@ -905,10 +1018,13 @@ class CompanionBridge:
         if receipt["kind"] in PLAYS and receipt["status"] in ("submitted", "unconfirmed"):
             self._observe_card(start, before, receipt["instance_id"], receipt)
 
-    async def _wait_adventure(self, start, action, offer, previous):
-        deadline = time.monotonic() + NEXT_CARD_SECONDS
+    async def _wait_adventure(self, start, prior, previous, action, remaining):
+        timeout = REWARD_SECONDS if previous["kind"] == "choose_reward" else NEXT_CARD_SECONDS
+        deadline = time.monotonic() + timeout
         kind = action["kind"]
-        phase = {"map_ready": "map", "acknowledge_item": "item", "choose_reward": "rewards"}.get(kind, "deck")
+        offer = remaining[0]
+        phase = {"map_ready": "map", "acknowledge_item": "item", "choose_reward": "rewards",
+                 "finish_rewards": "rewards", "eat_food": "rest"}.get(kind, "deck")
         while True:
             state = self.state
             if state.get("snapshot_status") == "unavailable":
@@ -916,16 +1032,29 @@ class CompanionBridge:
             if (not state["seat_claimed"] or not state["connected"] or state.get("in_battle")
                     or any(state.get(k) != start.get(k) for k in ("run_id", "battle_id", "floor", "adventure_id"))):
                 return "adventure_interrupted"
-            if state["decision_ready"]:
+            if state["decision_ready"] and not state.get("animating"):
+                if previous["kind"] in ADVENTURE_EFFECTS:
+                    previous.update(adventure_evidence(prior, state, previous))
+                    if previous["effect_status"] != "observed":
+                        return "effect_unknown"
                 actions = state["actions"]
                 if state["phase"] != phase or check_action(actions, action):
                     return "action_not_offered"
                 current = find_action(actions, action)
-                if any(current.get(k) != v for k, v in offer.items()):
+                if kind == "eat_food":
+                    stable = (offer.keys() | current.keys()) - {"hp_gain", "revives"}
+                    if (any(current.get(k) != offer.get(k) for k in stable)
+                            or type(current.get("hp_gain")) is not int or current.get("revives")):
+                        return "offer_changed"
+                elif kind == "decompose_card":
+                    if current != offer or not decompositions_fit(state, remaining):
+                        return "offer_changed"
+                elif any(current.get(k) != v for k, v in offer.items()):
                     return "offer_changed"
+                if kind == "finish_rewards" and len(actions) != 1:
+                    return "rewards_remaining"
                 if kind == "acknowledge_item":
-                    blessing = previous["received"]["definition_id"]
-                    name = self.index.get(blessing, {}).get("name")
+                    name = self.index.get(previous["received"].get("definition_id"), {}).get("name")
                     if len(actions) != 1 or not name or current.get("text", "").partition("\n")[0].strip() != name:
                         return "unexpected_item"
                 if kind == "move_card":
@@ -985,7 +1114,7 @@ class CompanionBridge:
                 if reason:
                     return failed("rejected", reason)
             reason = None
-            for i, (action, offer) in enumerate(zip(plan, offers)):
+            for i, action in enumerate(plan):
                 prior = self.state
                 kind = action["kind"]
                 before = self._local_event_seq() if kind in PLAYS else 0
@@ -1008,16 +1137,12 @@ class CompanionBridge:
                     if receipt["status"] == "unconfirmed":
                         self.pending = prior, before, receipt
                     break
-                if kind in ("move_card", "choose_reward"):
-                    receipt.update(adventure_evidence(prior, self.state, action, offer))
                 if i + 1 == len(plan):
                     break
                 if kind in PLAYS:
                     reason = await self._wait_next_card(prior, before, receipt, plan[i + 1], offers[i + 1])
-                elif receipt.get("effect_status") == "unknown":
-                    reason = "effect_unknown"
                 else:
-                    reason = await self._wait_adventure(start, plan[i + 1], offers[i + 1], receipt)
+                    reason = await self._wait_adventure(start, prior, receipt, plan[i + 1], offers[i + 1:])
                 if reason:
                     break
 
@@ -1033,8 +1158,9 @@ class CompanionBridge:
             self._observe_card(prior, before, receipt["instance_id"], receipt)
             if not reason and self.state.get("selection"):
                 reason = "selection_required"
-        if len(receipts) == i + 1 and receipt["status"] == "submitted" and kind in ("move_card", "choose_reward"):
-            receipt.update(adventure_evidence(prior, self.state, action, offer))
+        if (len(receipts) == i + 1 and receipt["status"] == "submitted"
+                and kind in ADVENTURE_EFFECTS and "effect_status" not in receipt):
+            receipt.update(adventure_evidence(prior, self.state, action))
         submitted = sum(r["status"] == "submitted" for r in receipts)
         status = "submitted" if submitted == len(plan) else "partial" if submitted else receipts[-1]["status"]
         if status != "submitted":

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 using Witch.UI.Window;
 
@@ -44,13 +45,29 @@ internal static class TradeRules
         Quote(offer, role, basePrice, safeBox: false);
     }
 
+    internal static IEnumerable<(RelicItemConfig Item, int Rarity)> EquippedRelics(RoleTable role,
+        RelicItemConfig[] backpack, RelicItemConfig[] topBar)
+    {
+        // Both rows use the same native menu. Prefer the shop's own clickable copy.
+        var seen = new HashSet<string>();
+        foreach (var item in backpack.Concat(topBar))
+        {
+            var data = item.dataConfig;
+            // ShowFloatingWindow parses Rarity before creating either menu button.
+            if (!item.isActiveAndEnabled || !item.IsSelf || !item.canClick || !item.ifEquipped ||
+                data == null || !role.relicList.Contains(data) || !int.TryParse(item.Rarity, out int rarity)) continue;
+            string id = data.InstanceID;
+            if (!string.IsNullOrEmpty(id) && seen.Add(id)) yield return (item, rarity);
+        }
+    }
+
     internal static void QuoteRelic(JObject offer, RoleTable role, int rarity, bool safeBox) =>
         Quote(offer, role, 70 * rarity, safeBox);
 
     private static void Quote(JObject offer, RoleTable role, int basePrice, bool safeBox)
     {
-        // The camp bag still displays a Lucky-adjusted price. The top bar and
-        // card menus now display the amount the wallet will actually receive.
+        // SafeBoxUI displays a Lucky-adjusted price but credits the base through Money.
+        // Shop and top-bar RelicItemConfig menus both display GetSaleProceeds.
         int? proceeds = SaleProceeds?.Invoke(role, basePrice);
         offer["price"] = !safeBox && proceeds.HasValue ? proceeds.Value : (int)(basePrice * role.MoneyCal);
         offer["expected_gain"] = proceeds ?? AdventureTransitions.ExpectedGain(basePrice, role.MoneyMultiplier, role.Money);

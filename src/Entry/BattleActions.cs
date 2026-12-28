@@ -18,6 +18,8 @@ internal sealed partial class Battle
     private static readonly FieldInfo SkillTarget = typeof(SkillItem).GetField("hitEnemy", PrivateInstance)!;
     private static readonly MethodInfo RefreshConfirm = typeof(FightUI).GetMethod("RefreshSelectConfirmButton", PrivateInstance)!;
     private static readonly FieldInfo SelectionConfirmed = typeof(FightUI).GetField("selectConfirmed", PrivateInstance)!;
+    private static readonly FieldInfo DeckBusy = typeof(ScriptExecutor).GetField(
+        "deckUiSelectBusy", BindingFlags.Static | BindingFlags.NonPublic)!;
 
     private static bool Selectable(StatusManager unit) => unit.isActiveAndEnabled &&
         (unit.fatherObject is FightPlayer or OtherPlayer || unit.fatherObject is OtherObj && unit.CurHp > 0);
@@ -153,6 +155,16 @@ internal sealed partial class Battle
             return;
         }
         if (FightManager.Instance.fightType != FightType.Player) return;
+        if (deckRequest.Pending)
+        {
+            bool busy = (bool)DeckBusy.GetValue(null)!;
+            if (deckRequest.Waiting(Time.frameCount, busy))
+            {
+                // Recheck on the first Update. A delayed dialog wakes us via CreateDeckMenuForSelect.
+                refreshRequested = !busy;
+                return;
+            }
+        }
         if (FightUI.InIEn)
         {
             // A manual confirmation also closes this choice while the cards finish animating.
@@ -189,6 +201,8 @@ internal sealed partial class Battle
 
         var targets = VisibleUnits().Where(Selectable).ToArray();
         var protocols = Protocols();
+        bool chaos = state["player"]!["statuses"] is JArray buffs &&
+            buffs.Any(buff => (string?)buff["definition_id"] == "buff_chaos");
         foreach (var card in Hand().OfType<CommonCardItem>())
         {
             if (!card.isActiveAndEnabled || card.hasUse || card.hasDone || card.Tags.Contains("Unusable") ||
@@ -203,6 +217,7 @@ internal sealed partial class Battle
                 ["face"] = card.Vars.TryGetValue("Face", out var face) ? face : "",
                 ["cost"] = cost.debit, ["required_power"] = cost.required
             };
+            if (chaos && !insufficient && cost.baseZero) action["base_zero"] = true;
             // ICard exposes the Joker seal on the disguised hand card.
             if (RoleTable.Instance.enchasedDict.TryGetValue(card.dataConfig.InstanceID, out var seal) &&
                 seal.data["Id"].Replace("*", "") == "enchtag_16")

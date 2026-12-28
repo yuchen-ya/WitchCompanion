@@ -208,9 +208,11 @@ internal sealed partial class CompanionDriver : MonoBehaviour
                 // A late status-panel callback must not overwrite the next command's receipt.
                 pendingInspection = null;
                 ack = Handle(command, state, ready);
-                bool afterSkill = (string?)ack?["status"] == "submitted" && (string?)command["kind"] == "use_skill";
+                string? submitted = (string?)ack?["status"] == "submitted" ? (string?)command["kind"] : null;
+                bool afterSkill = submitted == "use_skill";
                 state = Capture(ready, afterSkill);
-                if (afterSkill && decision.Id == null)
+                // Food is destroyed at frame end. Recheck the menu on the next update.
+                if ((afterSkill || submitted == "eat_food") && decision.Id == null)
                     pollAt = Time.realtimeSinceStartup;
             }
             else if (pendingInspection != null)
@@ -377,7 +379,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             bool settling = inBattle && actions.Count == 1 && (string?)actions[0]["kind"] == "end_turn" &&
                 (state.Value<bool>("animating") || !player.Value<bool>("hand_ready") || player.Value<int>("pending_cards") != 0);
             decision.Refresh($"{run}/{battleNumber}/{state["phase"]}/{state["round"]}/{state["stage"]}/{battle.HealthInterruption}/" +
-                (settling ? "settling" : state["after_blessing_cards"]?.ToString(Formatting.None)), actions);
+                (settling ? "settling" : (state["after_blessing_cards"] ?? state["after_card_reward_cards"])?.ToString(Formatting.None)), actions);
         }
         state["actions"] = actions;
         state["decision_id"] = ready ? decision.Id : null;

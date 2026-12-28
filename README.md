@@ -32,7 +32,9 @@
 
 如果选择[从源码安装](#使用自己的存档)，请勿同时启用工坊版。
 
-**升级到 0.9.0**　同一席位跨战复用已知牌面和效果，行动和等待通常只返回变化。先保存退出并备份。Steam 更新后，在房主大厅点「只准备，稍后手动添加」，按原档案编号[重新连接队友](docs/workshop-install.md#upgrade)。重启每席 MCP、刷新工具列表，再复制新版提示词。
+**[0.10.0 更新](CHANGELOG.md)**　队友能看到自己的魔力、精神、感知和幸运，连续吃食物、分解卡牌、领取固定奖励。商店遗物满槽时，可先卖再买，也能决定是否把新遗物放进备用区。
+
+**升级方法**　先保存退出并备份。Steam 更新后，在房主大厅点「只准备，稍后手动添加」，按原档案编号[重新连接队友](docs/workshop-install.md#upgrade)。重启每席 MCP、刷新工具列表，再复制新版提示词。
 
 ## 第一次带 AI 开房
 
@@ -72,6 +74,7 @@
 
 | Windows · Steam 版 | 已验证的场景 |
 | --- | --- |
+| [0.10.0 三席续档与复盘](docs/playtest.md#party-0100) | 真人带三席从第 3 层续玩至第 32 层通关。复盘后修正的商店弹窗与隐藏窗口截图已做离线检查，仍需实机复测。见[调用次数与返回量](docs/mcp-context-plan.md#shop-0100)。 |
 | [0.9.0 连续三战](docs/playtest.md#pair-090) | 隔离双席领席后 156 次行动和等待都返回增量。60 次战斗返回正文中位数 325 token，峰值 808。见[逐场数据与计数口径](docs/mcp-context-plan.md#session-090)。 |
 | [0.8.2 交易、领奖与截图](docs/game-api.md) | 该版离线验证新旧报价、商店监听清理、截图权限和 JPEG 传输，未实机复测领奖及隐藏窗口成像。 |
 | [0.8.1 金币奖励](docs/game-api.md) | 已离线核对游戏 Build `27728236` 与 `27595138` 的金币结算和余额上限。尚未在游戏中复测开箱。 |
@@ -118,7 +121,7 @@ uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/ses
 
 [游戏端](src/Entry/NativeRoom.cs)通过本机回环把各副本接入房间。[MCP 服务](scripts/companion_mcp.py)通过各席独立的会话目录读写快照、操作请求和回执。智能体先用 `get_state` 读取状态、用 `claim_seat` 领取席位，并可按需调用 `get_build`、`get_piles`、`get_teammates` 和 `get_history` 获取完整构筑、本席牌堆、公开队友面板与历史记录。服务内置只读知识库查询。
 
-**自定义 MCP 客户端**　0.9.0 保留 `act(decision_id, steps)` 的调用方式，调整了返回格式。每席独立保存上一帧和面号。有 `base` 时按[合并规则](docs/design.md#逐轮合并增量)更新，无 `base` 时整份替换。基线丢失或版本不符时用 `get_state()` 恢复，先核对上次操作，避免重复执行。
+**自定义 MCP 客户端**　0.10.0 沿用 0.9.0 的 `act(decision_id, steps)` 和增量合并规则。每席独立保存上一帧和面号。有 `base` 时按[合并规则](docs/design.md#逐轮合并增量)更新，无 `base` 时整份替换。基线丢失或版本不符时用 `get_state()` 恢复，先核对上次操作，避免重复执行。
 
 - [交互协议与 MCP 工具](docs/design.md) · [MCP 快照字段与测量](docs/mcp-context-plan.md) · [原版接口](docs/game-api.md) · [游戏知识库](docs/knowledge.md) · [战斗规则](docs/rules.md)
 - [项目目标](docs/goals.md) · [实测记录](docs/playtest.md) · [构建、测试与问题反馈](CONTRIBUTING.md) · [工坊打包与发布检查](docs/release.md)

@@ -366,6 +366,45 @@ class PlanTest(unittest.IsolatedAsyncioTestCase):
         result = await asyncio.wait_for(pending, timeout=0.5)
         self.assertEqual((result["next"], result["status"]), ("wait", "submitted"))
 
+    async def test_meals_wait_for_destroy_and_use_new_healing_quote(self):
+        meals = [dict(kind="eat_food", instance_id=key, text="蛋糕", hp_gain=9, max_hp_gain=4, revives=False)
+                 for key in ("first", "other", "last")]
+        self.player.update(hp=13, max_hp=20)
+        self.show("meal", meals, "rest")
+        self.bridge.view()
+        pending = asyncio.create_task(self.bridge.act("meal", [dict(ref="food1"), dict(ref="food3")]))
+        command = await self.take("eat_food", "meal")
+        self.player.update(hp=22, max_hp=24)
+        self.show(None, [], "rest", animating=True)
+        self.ack(command)
+        await asyncio.sleep(0.05)
+        self.assertFalse(pending.done())
+        self.show("second", [dict(row, hp_gain=6) for row in meals[1:]], "rest")
+        command = await self.take("eat_food", "second")
+        self.assertEqual(command["instance_id"], "last")
+        self.player.update(hp=28, max_hp=28)
+        self.show("rest", [dict(meals[1], hp_gain=4)], "rest")
+        self.ack(command)
+        result = await pending
+        self.assertEqual(result["observed_count"], 2)
+        self.assertEqual([(row["ref"], row["hp_delta"], row["max_hp_delta"]) for row in result["receipts"]],
+                         [("food1", 9, 4), ("food3", 6, 4)])
+
+    async def test_meals_require_disappearance_and_actual_gain(self):
+        meals = [dict(kind="eat_food", instance_id=key, hp_gain=4, max_hp_gain=4) for key in ("one", "two")]
+        for decision, remaining, hp in (("still_here", meals, 24), ("no_heal", meals[1:], 20)):
+            self.player.update(hp=20, max_hp=20)
+            self.show(decision, meals, "rest")
+            self.bridge.view()
+            pending = asyncio.create_task(self.bridge.act(decision, [dict(ref="food1"), dict(ref="food2")]))
+            command = await self.take("eat_food", decision)
+            self.player.update(hp=hp, max_hp=24)
+            self.show("after", remaining, "rest")
+            self.ack(command)
+            result = await pending
+            self.assertEqual((result["status"], result["reason"], result["stopped_at"]), ("partial", "effect_unknown", 2))
+            self.assertFalse(self.bridge.command.exists())
+
     async def test_skill_draw_preserves_original_instances_and_stale_waits_without_replay(self):
         skill = dict(kind="use_skill", instance_id="skill", popularity_cost=4)
         card = dict(kind="play_card", instance_id="original", targets=["e0"])
@@ -584,6 +623,65 @@ class PlanTest(unittest.IsolatedAsyncioTestCase):
         result = await pending
         self.assertEqual((result["submitted_count"], result["observed_count"], result["next"]), (4, 2, "act"))
 
+    async def test_decompose_checks_whole_budget_minimum_and_exact_cards(self):
+        keep, first, last = [dict(instance_id=key, definition_id="card_1") for key in ("keep", "first", "last")]
+        last["seal"] = dict(instance_id="s", definition_id="seal_1")
+        build = dict(deck=[keep, first], reserve=[last])
+        self.player.update(current_build=build, money=4, deck_min=1, deck_count=2, reserve_count=1)
+        deck = dict(first, kind="decompose_card", zone="deck", price=2)
+        reserve = dict(last, kind="decompose_card", zone="reserve", price=3)
+        close = dict(kind="close_deck")
+        steps = [dict(ref="d1", price=2), dict(ref="d2", price=3)]
+        for balance, minimum, plan in ((4, 1, steps), (5, 2, steps), (5, 1, [steps[0], dict(ref="close_deck")]),
+                                       (5, 1, [steps[0], dict(ref="d2")])):
+            self.player.update(money=balance, deck_min=minimum)
+            self.show("deck", [deck, reserve, close], "deck")
+            self.bridge.view()
+            result = await self.bridge.act("deck", plan)
+            self.assertEqual(result["submitted_count"], 0)
+            self.assertFalse(self.bridge.command.exists())
+        pending = asyncio.create_task(self.bridge.act("deck", steps))
+        command = await self.take("decompose_card", "deck")
+        self.assertEqual((command["instance_id"], command["price"]), ("first", 2))
+        build["deck"].remove(first)
+        self.player.update(money=3, deck_count=1)
+        self.show("reserve", [reserve, close], "deck")
+        self.ack(command)
+        command = await self.take("decompose_card", "reserve")
+        self.assertEqual((command["instance_id"], command["price"]), ("last", 3))
+        build["reserve"].clear()
+        self.player.update(money=0, reserve_count=0)
+        self.show("done", [close], "deck")
+        self.ack(command)
+        result = await pending
+        self.assertEqual(result["observed_count"], 2)
+        self.assertEqual([row["money_delta"] for row in result["receipts"]], [-2, -3])
+
+    async def test_decompose_stops_on_changed_seal_price_charge_or_card(self):
+        cards = [dict(instance_id=key, definition_id="card_1") for key in ("one", "two")]
+        offers = [dict(card, kind="decompose_card", zone="reserve", price=2) for card in cards]
+        for decision in ("added_seal", "new_price", "no_charge", "wrong_card"):
+            build = dict(deck=[], reserve=cards.copy())
+            self.player.update(current_build=build, money=6, deck_count=0, reserve_count=2)
+            self.show(decision, offers, "deck")
+            self.bridge.view()
+            pending = asyncio.create_task(self.bridge.act(decision, [dict(ref=r, price=2) for r in ("d1", "d2")]))
+            command = await self.take("decompose_card", decision)
+            self.player.update(money=6 if decision == "no_charge" else 4, reserve_count=1)
+            build["reserve"].pop(1 if decision == "wrong_card" else 0)
+            current = offers[1].copy()
+            if decision == "added_seal":
+                current["seal"] = dict(definition_id="seal_1")
+                build["reserve"] = [dict(cards[1], seal=current["seal"])]
+            if decision == "new_price":
+                current["price"] = 3
+            self.show("next", [current], "deck")
+            self.ack(command)
+            result = await pending
+            self.assertEqual((result["status"], result["stopped_at"]), ("partial", 2))
+            self.assertEqual(result["observed_count"], int(decision in ("added_seal", "new_price")))
+            self.assertFalse(self.bridge.command.exists())
+
     async def test_rewards_stop_at_choice_and_require_real_gain(self):
         money = dict(kind="choose_reward", instance_id="coins", reward_type="Money", expected_gain=8)
         relic = dict(kind="choose_reward", instance_id="box", reward_type="Relic", destination="relics",
@@ -622,6 +720,99 @@ class PlanTest(unittest.IsolatedAsyncioTestCase):
         for key in ("request_id", "instance_id", "ack_ms"):
             self.assertNotIn(key, receipt)
         self.assertFalse(self.bridge.command.exists())
+
+    async def test_finish_rewards_requires_all_rows_and_explicit_matching_popup(self):
+        money = dict(kind="choose_reward", instance_id="coins", reward_type="Money", expected_gain=8)
+        extra = dict(money, instance_id="bonus", expected_gain=5)
+        relic = dict(kind="choose_reward", instance_id="box", reward_type="Relic", destination="relics",
+                     definition_id="relic_1")
+        self.bridge.index["relic_1"] = dict(name="铃铛", kind="遗物")
+        self.player["current_build"] = dict(relics=[])
+        finish = dict(kind="finish_rewards")
+        self.show("start", [money, relic, extra, finish], "rewards", card_rewards_remaining=0)
+        self.bridge.view()
+        skipped = await self.bridge.act("start", [dict(ref="r1"), dict(ref="finish_rewards")])
+        self.assertEqual(skipped["submitted_count"], 0)
+        self.assertFalse(self.bridge.command.exists())
+        steps = [dict(ref=r) for r in ("r1", "r3", "r2", "acknowledge_item", "finish_rewards")]
+        pending = asyncio.create_task(self.bridge.act("start", steps, wait_ms=0))
+        command = await self.take("choose_reward", "start")
+        self.player["money"] += 8
+        self.show("coin", [extra, relic, finish], "rewards", card_rewards_remaining=0)
+        self.ack(command)
+        command = await self.take("choose_reward", "coin")
+        self.assertEqual(command["instance_id"], "bonus")
+        self.player["money"] += 5
+        self.show("relic", [relic, finish], "rewards", card_rewards_remaining=0)
+        self.ack(command)
+        command = await self.take("choose_reward", "relic")
+        self.show(None, [], "item", animating=True)
+        self.ack(command)
+        await asyncio.sleep(0.05)
+        self.assertFalse(pending.done())
+        self.player["current_build"]["relics"].append(dict(definition_id="relic_1", instance_id="actual"))
+        self.show("popup", [dict(kind="acknowledge_item", text="铃铛\n说明")], "item")
+        command = await self.take("acknowledge_item", "popup")
+        self.show("empty", [finish], "rewards", card_rewards_remaining=0)
+        self.ack(command)
+        command = await self.take("finish_rewards", "empty")
+        self.show(None, [], "map")
+        self.ack(command)
+        result = await pending
+        self.assertEqual((result["submitted_count"], result["observed_count"]), (5, 3))
+        self.assertEqual([row["money_delta"] for row in result["receipts"][:2]], [8, 5])
+
+    async def test_finish_rewards_stops_at_new_reward_or_popup(self):
+        money = dict(kind="choose_reward", instance_id="coins", reward_type="Money", expected_gain=8)
+        finish = dict(kind="finish_rewards")
+        for phase in ("rewards", "item"):
+            self.show(phase, [money, finish], "rewards", card_rewards_remaining=0)
+            self.bridge.view()
+            pending = asyncio.create_task(self.bridge.act(phase, [dict(ref="r1"), dict(ref="finish_rewards")]))
+            command = await self.take("choose_reward", phase)
+            self.player["money"] += 8
+            if phase == "rewards":
+                self.show("new", [dict(money, instance_id="bonus"), finish], "rewards", card_rewards_remaining=0)
+            else:
+                self.show("popup", [dict(kind="acknowledge_item", text="物品")], "item")
+            self.ack(command)
+            result = await pending
+            self.assertEqual((result["status"], result["stopped_at"]), ("partial", 2))
+            self.assertFalse(self.bridge.command.exists())
+
+    async def test_pick_then_open_only_a_previously_seen_group(self):
+        cards = [dict(instance_id=key, definition_id="card_1") for key in ("one", "two")]
+        choices = [dict(card, kind="choose_reward") for card in cards]
+        reward = dict(candidates=cards, reserve_count=0, reserve_max=4)
+        known = dict(instance_id="known", text="卡牌")
+        for group in ("other", "known"):
+            self.player.update(current_build=dict(reserve=[]), reserve_count=0)
+            self.show(group, choices, "card_reward", card_reward=reward, after_card_reward_cards=[known])
+            view = self.bridge.view()
+            self.assertEqual(view["after_card_reward_cards"], [dict(ref="reward_card1", text="卡牌")])
+            blind = await self.bridge.act(group, [dict(ref="r1"), dict(ref="r2")])
+            self.assertEqual(blind["submitted_count"], 0)
+            pending = asyncio.create_task(self.bridge.act(group, [dict(ref="r1"), dict(ref="reward_card1")]))
+            command = await self.take("choose_reward", group)
+            self.assertEqual(command["instance_id"], "one")
+            self.player.update(current_build=dict(reserve=cards[:1]), reserve_count=1)
+            self.show(None, [], "card_reward", animating=True)
+            self.ack(command)
+            await asyncio.sleep(0.05)
+            self.assertFalse(pending.done())
+            self.show("list", [dict(known, instance_id=group, kind="choose_reward", reward_type="Card")],
+                      "rewards", card_rewards_remaining=1)
+            if group == "other":
+                self.assertEqual((await pending)["status"], "partial")
+                self.assertFalse(self.bridge.command.exists())
+                continue
+            command = await self.take("choose_reward", "list")
+            self.assertEqual(command["instance_id"], "known")
+            self.show("new", choices[1:], "card_reward", card_reward=dict(reward, candidates=cards[1:], reserve_count=1))
+            self.ack(command)
+            result = await pending
+            self.assertEqual((result["observed_count"], result["phase"]), (2, "card_reward"))
+            self.assertFalse(self.bridge.command.exists())
 
     async def test_blessing_only_acknowledges_matching_item_and_opens_named_group(self):
         self.bridge.index["blessing_1"] = dict(name="士兵", kind="祝福")

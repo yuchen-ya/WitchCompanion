@@ -1,6 +1,7 @@
 // Run with: dotnet run --project tests/BridgeContracts
 using System.Reflection;
 using Newtonsoft.Json.Linq;
+using Witch.UI.Window;
 using WitchCompanion;
 
 var directory = Directory.CreateTempSubdirectory("WitchCompanion-");
@@ -8,6 +9,8 @@ try
 {
     Camp();
     CardCosts();
+    DeckSelection();
+    ShopRelics();
     AdventureTransitionContracts.Run();
     DamageContracts.Run();
     RunTests(new SessionFiles(directory.FullName), directory.FullName);
@@ -21,6 +24,53 @@ try
 finally
 {
     directory.Delete(recursive: true);
+}
+
+static void ShopRelics()
+{
+    var role = new RoleTable { MoneyCal = 1.34f };
+    for (int i = 0; i < 6; i++) role.relicList.Add(new DataConfig($"equipped-{i}"));
+    var backpack = role.relicList.Select(data => new RelicItemConfig(data)).ToArray();
+    var shop = TradeRules.EquippedRelics(role, backpack, []).ToArray();
+    Require(shop.Select(row => row.Item).SequenceEqual(backpack),
+        "A full shop backpack lost its sale candidates when the top bar was hidden");
+
+    var topBar = role.relicList.Select(data => new RelicItemConfig(data)).ToArray();
+    backpack[0] = new RelicItemConfig(role.relicList[0]) { canClick = false };
+    var offered = TradeRules.EquippedRelics(role, backpack, topBar).Select(row => row.Item).ToArray();
+    Require(offered.Length == 6 && offered.Contains(topBar[0]) && backpack.Skip(1).All(offered.Contains),
+        "Duplicate relic menus or a disabled shop copy blocked the active local icon");
+    Require(!TradeRules.EquippedRelics(role, [
+        new RelicItemConfig(role.relicList[0]) { IsSelf = false },
+        new RelicItemConfig(role.relicList[1]) { Rarity = "稀有" },
+        new RelicItemConfig(new DataConfig("spare"))
+    ], []).Any(), "Offered a teammate's icon, an unusable menu or a relic absent from the equipped list");
+
+    var quote = new JObject();
+    TradeRules.QuoteRelic(quote, role, shop[0].Rarity, safeBox: false);
+    Require((int)quote["price"]! == 140 && (int)quote["expected_gain"]! == 140,
+        "Shop relic sale must match the native 140 button");
+    TradeRules.QuoteRelic(quote, role, rarity: 2, safeBox: true);
+    Require((int)quote["price"]! == 187 && (int)quote["expected_gain"]! == 140,
+        "Camp sale confused the Lucky-adjusted label with wallet proceeds");
+}
+
+static void DeckSelection()
+{
+    var request = new BattleDeckSelection();
+    var card = new Dictionary<string, string> { ["UseScript"] = "DrawCount(\"1\");" };
+    request.Observe(card, 10);
+    Require(!request.Waiting(10, false), "An ordinary play lost its next decision");
+
+    card["UseScript"] = "CopyCardWare(\"1\", HandCard.Select(x => x.dataConfig).ToList(), feedback);";
+    request.Observe(card, 11);
+    Require(request.Waiting(11, false), "Mirror reopened the hand before the native Update");
+    Require(!request.Waiting(12, false), "An empty hand left the decision blocked");
+
+    card["UseScript"] = "PackToDeckAction(\"1\", options, callback);";
+    request.Observe(card, 13);
+    Require(request.Waiting(14, true), "Reopened the hand while a delayed selector was still busy");
+    Require(!request.Waiting(15, false), "A cancelled selection left the hand blocked");
 }
 
 static void CardCosts()
@@ -366,11 +416,18 @@ static void RunTests(SessionFiles files, string root)
     Frame();
     Require(driver.Coroutine?.Current is UnityEngine.WaitForEndOfFrame && files.Read(frameName) == null,
         "Screenshot did not wait for the UI to render");
-    driver.Coroutine!.MoveNext();
-    Require((string?)files.Read(frameName)?["jpeg"] == "only-this-seat" &&
+    var priorSurface = UnityEngine.RenderTexture.active;
+    Require(SpinWait.SpinUntil(() => driver.Coroutine!.MoveNext() &&
+        driver.Coroutine.Current is UnityEngine.WaitForSecondsRealtime, 2000), "Screenshot encoder did not finish");
+    var frameReply = files.Read(frameName);
+    Require((string?)frameReply?["jpeg"] == Convert.ToBase64String("my-shop+confirmation"u8) &&
+        (int?)frameReply["width"] == 1600 && (int?)frameReply["height"] == 900 &&
         JToken.DeepEquals(lastAck, files.Read("ack")) && JToken.DeepEquals(activeDecision, State()["decision_id"]),
-        "Screenshot lost its private response or changed a pending decision or receipt");
-    driver.Coroutine.MoveNext();
+        "Hidden screenshot missed the modal, changed its aspect ratio or disturbed a pending decision or receipt");
+    Require(UnityEngine.RenderTexture.active == priorSurface && UnityEngine.Camera.main.targetTexture == null &&
+        UnityEngine.RenderTexture.Outstanding == 0 && UnityEngine.Texture2D.Outstanding == 0,
+        "Screenshot leaked a texture or left the native camera redirected");
+    driver.Coroutine!.MoveNext();
     Require(files.Read(frameName) == null, "Abandoned screenshot was not removed");
     var foreign = Play();
     foreign["client_id"] = "other-agent";

@@ -63,11 +63,13 @@ internal sealed class AiParty
         player.Remove("hand");
         player.Remove("hand_ready");
         player.Remove("pending_cards");
+        player.Remove("stats");
         host.Remove("selection");
         host.Remove("selection_cards");
         host.Remove("card_reward");
         host.Remove("card_rewards_remaining");
         host.Remove("after_blessing_cards");
+        host.Remove("after_card_reward_cards");
         host.Remove("deck_blockers");
         host.Remove("enchantment");
         host.Remove("actions");

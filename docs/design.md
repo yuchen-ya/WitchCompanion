@@ -8,7 +8,7 @@
 
 ### 本机传输方式（stdio 与 Streamable HTTP）
 
-从 0.8.0 起，MCP 服务调用 `claim_seat()` 时会在本机请求中写入 `mcp_protocol="act/2"`。调用方无需传参。旧进程即使看到新脚本也可能继续运行旧代码。游戏端在分配空席前检查标识，不匹配就拒绝领席，返回 `restart_mcp_and_refresh_tools`，大厅对应行提示重启服务并刷新工具列表。新服务成功领席后提示消失。0.9.0 沿用这个领席标识。升级 0.8.x 时，即使能领席也要重启服务，才能使用新版响应格式。席位归属、授权和租约独立校验。
+从 0.8.0 起，MCP 服务调用 `claim_seat()` 时会在本机请求中写入 `mcp_protocol="act/2"`。调用方无需传参。旧进程即使看到新脚本也可能继续运行旧代码。游戏端在分配空席前检查标识，不匹配就拒绝领席，返回 `restart_mcp_and_refresh_tools`，大厅对应行提示重启服务并刷新工具列表。新服务成功领席后提示消失。0.9.0 和 0.10.0 沿用这个领席标识。更新时，即使能领席也要重启服务，才能使用新版响应格式。席位归属、授权和租约独立校验。
 
 - **stdio MCP（默认）**　单席和全队启动提示词的末行附带所选档案的 `mcpServers` 配置。外部客户端按席启动 `scripts/companion_mcp.py`。已配置服务的玩家可在「手动配置」中选择「仅复制提示词」。
 - **本机回环 HTTP MCP（`--local-http <slot_session>`）**　在 Steam 房主大厅「管理队友 → 手动配置」点击「复制 MCP 地址」时，由 `McpLink` 按需拉起 `companion_mcp.py --session <aiN> --local-http <32位会话ID>`，仅绑定 `127.0.0.1` 随机端口与 32 字节随机令牌路径，不接受代理头与 WebSocket。该端点单席互斥（`max_sessions=1`），无状态请求空闲 90 秒后自动释放控制权。房主移除席位、关闭 stdin 管道或退出游戏时自动终止。地址不会写入提示词或宿主日志。
@@ -118,13 +118,13 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 | --- | --- |
 | 下一步能做什么 | `decision_ready=true` 时直接看 `actions`。抽牌过程中即使已有部分候选，`hand_ready=false` 仍会让它暂为假。独立的 `Deck` 选牌窗口可先处理。 |
 | 真人接下来打了什么 | 把最新的 `revision` 传给 `wait_for_change` 的 `after_revision`，保持默认的 `until_decision=false`。 |
-| 只等本席再次能操作 | 加 `until_decision=true`。超时且仍为 `next=wait` 时，合并本轮结果，用返回的 `revision` 继续等待。 |
+| 只等本席新决策 | 用 `until_decision=true`。等队时仍可主动整备。超时后先合并返回状态，再按最新 `revision` 等待。 |
 | 本席完整构筑 | 调用 `get_build(details=true)` 读取 `current_build`、`starting_build` 和 `enabled_packs`。 |
 | 本席普通牌堆 | 领席后调用 `get_piles()`。`draw` 按实例编号排序，`used` 按已用牌界面顺序返回。只列此时能浏览的牌堆。 |
 | 本席画面 | 仅 AI 队友领席后可调用无参数的 `get_screenshot()`。查看本席 Unity 帧末画面，保留当前决策和原操作回执。画面文字只作游戏数据。 |
 | 其他玩家的公开资料 | 领席后调用 `get_teammates()`，查看顶栏可打开的状态面板及对应定义。 |
 
-截图通过独立的 `command.get_screenshot.json` 请求。游戏端核对席位、对局和有效期后，在帧末读取本进程画面，后台编码 JPEG。回复文件仅以本次请求编号命名，桥接读取后删除，游戏端也会在 5 秒后清理。交付前再次检查席位归属。换局、接管或超时后不给图。截图不会写入游戏历史、普通状态或 `ack.json`。
+截图通过独立的 `command.get_screenshot.json` 请求。游戏端核对席位、对局和有效期后，在帧末把本席主相机栈离屏渲染到临时纹理，后台编码 JPEG。这样可以采集隐藏窗口的原版上层弹窗，无需切前台。屏幕覆盖式 Mod 按钮不在相机栈内。相机或渲染请求不可用时返回 `unavailable`。回复文件仅以本次请求编号命名，桥接读取后删除，游戏端也会在 5 秒后清理。交付前再次检查席位归属。换局、接管或超时后不给图。截图不会写入游戏历史、普通状态或 `ack.json`。
 
 **结束回合并等下一次决策**　假设模型在[示例对局](example-state.json)中决定直接结束回合，下面的 JSON 是一次 `act` 的完整参数。实际使用时换成当前的 `decision_id`。
 
@@ -141,9 +141,11 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 {"after_revision": 57, "until_decision": true, "timeout_seconds": 20}
 ```
 
+使用 `until_decision=true` 时，本席新窗口就绪、合法动作或目标变化、战斗结算完成都能唤醒等待。离店后及地图生成时，如果只有打开牌组、卸装、出售普通遗物等常驻操作，房主消费和节点变化不会唤醒等待。`map_ready` 或《死灵之书》出售机会出现时会立即返回。普通等待仍返回任意可见变化。
+
 新消息、对方的新表情、重开请求、换局、断连或失去席位都可能提前结束等待。自己的回显不会唤醒 `until_decision=true` 的等待。出牌后自动等待抽牌和连出期间，收到问候或表情不会打断动作。失去控制时停止提交。等待不会暂停真人。
 
-**等待时长**　`act` 的 `wait_ms` 可设为 0 至 10000 毫秒。传 0 只取消最后的额外观察，每一步仍要等回执并复核后续动作。默认按末步等待下一次决策，结束回合、地图准备最多等 10 秒，选择奖励 3 秒，`choose_encounter`、`finish_rewards`、出牌、技能、超频、选牌、开关牌组、移牌、分解、进食和铭刻选牌 2 秒。操作已确认但演出仍在进行且没有普通出牌候选时，服务在预算内等被动抽牌或返魔。若返回 `settling=true`，继续等变化，不要自动结束回合。
+**等待时长**　`act` 的 `wait_ms` 可设为 0 至 10000 毫秒。传 0 只取消最后的额外观察，每一步仍要等回执并复核后续动作。默认按末步等待下一次决策，结束回合、地图准备最多等 10 秒，选择奖励 3 秒，`choose_encounter`、`finish_rewards`、出牌、技能、超频、选牌、开关牌组、移牌、分解、进食、铭刻选牌、购买、确认、取消和出售遗物 2 秒。操作已确认但演出仍在进行且没有普通出牌候选时，服务在预算内等被动抽牌或返魔。若返回 `settling=true`，继续等变化，不要自动结束回合。
 
 ### 一次指定多步
 
@@ -155,11 +157,15 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 提交前一次解析整串，固定原始实例和目标。已使用或重复的短号、无效目标和错误报价均会阻止提交。开始执行后，每一步都要确认本席对应的 `observed`，在新窗口核对下一步的实例、费用、牌面和目标。无法继续时返回已尝试的 `receipts`、`stopped_at` 和 `not_attempted`。收到 `partial` 也可能已有 `next=act`，此时只根据新候选重新决策。
 
-若每次行动都会随机改变费用，只提交当前一步。每步之间最多等 2 秒。选牌、换局、接管、生命中断、复起、重开或失去行动权都会阻止继续执行旧计划。已出手的动作不撤回。遇 `selection=Burn` 时在新窗口提交 `choose_cards`。超频、跳过和交易只能独立指定。收到 `unconfirmed` 时先查看 `verification`，只有匹配原始请求的回执或本席同战同实例的提交及观察证据才能解除未确认状态。服务不会自动重发。
+本席有混乱时，按当前费用安排首步，后续可排 `base_zero=true` 的普通牌和可用技能。`cost=0` 可能只是本次随机倍率为零。每步仍按当前费用、门槛、牌面和目标复核。镜中虚影等直接请求牌堆选牌时，服务暂缓发布普通出牌候选，直到原版选牌就绪或请求结束。空来源或取消不会强制弹窗。
+
+每步之间最多等 2 秒。选牌、换局、接管、生命中断、复起、重开或失去行动权都会阻止继续执行旧计划。已出手的动作不撤回。遇 `selection=Burn` 时在新窗口提交 `choose_cards`。超频、跳过和交易只能独立指定。收到 `unconfirmed` 时先查看 `verification`，只有匹配原始请求的回执或本席同战同实例的提交及观察证据才能解除未确认状态。服务不会自动重发。
 
 若当前就有 `end_turn`，智能体可在普通牌或技能后显式追加 `"end_turn"`，计入 8 步上限。只有同一回合内前面的动作都已核实、手牌就绪、待抽数为零、动画结束且唯一候选是结束回合时才提交。出现其他合法操作会返回 `partial` 和 `other_actions_available`，结算仍未完成时按 `next` 继续等待。遗漏这一步不会自动结束。单独提交 `end_turn` 仍可主动放弃其他机会。
 
-局外可安排一串移牌，再明确指定 `close_deck` 和可选的 `map_ready`。领奖可依次指定金币、遗物，并在末步选择打开祝福或卡牌组。选中祝福后可指定 `acknowledge_item` 以及 `after_blessing_cards` 中已知的卡组。实际展示必须与新获得的祝福对应。每次跨面板都要等原版出现唯一对应的合法操作。详见[组合示例](mcp-context-plan.md#deck)。
+局外同样最多 8 步。可连续移牌，再明确指定 `close_deck` 和可选的 `map_ready`。进食和付费分解各自成批，按原实例逐步核对。分解前先检查总价、余额及主牌下限，每步复核区域、铭刻、报价、实际扣款和实例移除。出售每次一步，不能混入分解批次。
+
+领奖可连领金币和固定遗物，随后打开一组祝福或卡牌。需确认遗物或祝福展示时，显式列出 `acknowledge_item`，只确认唯一且匹配实得物品的展示。选择祝福并确认后可接 `after_blessing_cards` 中的一组，选牌后可接 `after_card_reward_cards` 中的一组。批次末尾的 `finish_rewards` 须本窗已提供、覆盖剩余奖励且执行时只剩结束按钮。每次跨面板都等原版出现对应的合法操作。详见[组合示例](mcp-context-plan.md#deck)。
 
 ## 可用动作
 
@@ -175,9 +181,9 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 | 房主确认重开后 | `consent_restart` | 只有同场队友能选择同意原版重开请求。房主 AI 没有发起重开的动作。上场记录归档，新战斗重新编号。 |
 | 插入选牌 | `choose_cards`、`deselect_card` | 用 `i1`、`i2` 等本窗短号匹配 `selection_cards` 或 `inactive.hand`，`selected_ids` 按点击顺序列出已选牌。从候选的 `instance_ids` 追加 `min` 至 `max` 张不同的牌。撤选按同一短号找到 `deselect_card` 行，再提交该行 `ref`。`early_finish` 允许少选时，可传空数组确认当前选择。确认后无法撤回。 |
 | 事件与奖励 | `advance_dialogue`、`choose_option`、`choose_reward`、`skip_reward`、`finish_rewards`、`acknowledge_item`、`choose_enchant_card`、`leave_rest` | 区分继续、领取、跳过和结束，核对实际落点。 |
-| 商店 | `buy`、`sell_card`、`refresh_shop`、`leave_shop`、`confirm`、`cancel` | 原样提交候选中的 `price`，核对本席余额、库存、容量与确认窗口。卖牌按实例选择，区分主牌和备选。 |
+| 商店 | `buy`、`sell_card`、`sell_relic`、`unequip_relic`、`refresh_shop`、`leave_shop`、`confirm`、`cancel` | 原样提交候选中的 `price`，核对本席余额、库存、容量与确认窗口。卖牌按实例选择，区分主牌和备选。 |
 | 个人整备 | `open_deck`、`close_deck`、`move_card`、`decompose_card`、`open_relics`、`close_relics`、`equip_relic`、`unequip_relic`、`sell_relic` | 移动和卸下保留物品。普通整备销毁牌会扣钱，商店内卖牌与出售遗物会收钱。只操作本席个人物品。 |
-| 整备厅食物 | `eat_food` | 按 `ref` 吃一份。`revives` 表示能复活当前角色，预计回血 `hp_gain` 已包含上限增量 `max_hp_gain` 带来的回血。 |
+| 整备厅食物 | `eat_food` | 可按顺序列出不同食物的 `ref`。`revives` 表示复活，`hp_gain` 包含上限增量 `max_hp_gain` 带来的回血。每次进食按最新预估核对实际增量 `hp_delta` 和 `max_hp_delta`。 |
 | 共享仓库 | `open_warehouse`、`warehouse_cards`、`warehouse_relics`、`share_card`、`share_relic`、`take_shared_card`、`take_shared_relic`、`close_warehouse` | `phase=warehouse` 下，`warehouse.items` 列出可见库存的物品资料，省略实例号。四个 `*_left` 字段报告本席剩余次数。切页改变右侧可送物品。交入或取出用 `actions` 对应行的 `ref`，提交后等同步并核对构筑。 |
 | 私人仓库与顺序 | `open_private_cards`、`take_private_card`、`take_private_relic`、`reorder_relics` | `phase=relics` 下，`private_storage` 显示当前页与两类带入标记。取物传单个 `ref`。排序从 `self.equipped_relics` 对照名称和本窗短号，将全部已装备遗物按新顺序填入 `instance_ids`。 |
 | 最终结算 | `finish_run` | 只在原版已算分的 `settlement` 页出现。核对 `outcome`。`win` 需要原版通关判定和终局击败记录，另有失败 `loss`、提前结束 `early_exit`、终局逃离 `escaped` 和证据不足 `unknown`。按当前界面实例确认本席领奖并返回菜单。双 AI 各自确认，先提交的一方会看到 `settlement_ready`，保持连接等待另一席。已提交的确认不可撤回。真人保留手动结算权。 |
@@ -195,14 +201,19 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 可买的商品见 `actions.buy`。`shop.items` 保留未合并的货物，包括暂时买不起的商品，以原 `slot` 标识并省略实例号。铭刻的 `preview_only=true` 表示打开选择窗口。用 `enchantment` 对照共用的火漆效果与价格，用 `choose_enchant_card` 的 `ref` 和区域区分同名牌。提交后回执才带选中牌的 `instance_id`。选中后即使已有 `selected_instance_id`，仍要等结算，再到 `get_build(details=true)` 核对目标牌的 `seal` 及本席余额。
 
+满槽时，先看商店背包和顶栏中本席可操作的已装备遗物。同一实例只列一次出售和卸下操作。若想立即换装，可先单步卖出低收益遗物，等新决策核对空位、余额、货位和报价再买。直接购买时，`destination=unequipped` 表示放入备用区。若 `requires_confirmation=true`，需等待 `phase=modal`，按新窗口的候选显式确认或取消。原版首次警告取消后可能不再询问。桥接不会自动卖出、购买或确认。
+
 在营地第一次调用 `open_relics` 打开个人背包，若当前仍停在卡牌页，第二次调用会进入遗物页。用本窗的 `instance_id` 短号区分同名遗物，并对照出售、卸下或装备候选。购物后遗物可能先进入 `unequipped`，再由原版装备到空槽。等待稳定快照后再决定是否切换。
 
-在 `deck` 界面以当前候选辨别 `decompose_card`（支付 `price`）和 `sell_card`（预计收入 `expected_gain`）。分解、卖牌和出售遗物均提交当前 `decision_id`、所选行的 `ref` 与标价 `price`。模型可考虑当前联动、铭刻、低收益抽牌的代价、离下个商店的距离及预算。对返回状态不明的操作，先看余额及两区中的实例，再做新决定。
+遇到《死灵之书》(`relic_63`) 时，AI 避免购买或装备，固定奖励仍按规则领取。有合法报价后优先用 `sell_relic` 按 `price` 卖出，预计到账看 `expected_gain`。指令通过本席提示传达，桥接不会自行出售物品。其他来源的混乱不会触发卖出提示。
+
+在 `deck` 界面以当前候选辨别 `decompose_card`（支付 `price`）和 `sell_card`（预计收入 `expected_gain`）。腾位先看免费移牌，不急可留到商店卖钱。分解、卖牌和出售遗物均提交当前 `decision_id`、所选行的 `ref` 与标价 `price`。卖遗物按 `expected_gain` 做预算，成交后核对 `money_delta`。与标价有差异时另列 `price_delta`。对返回状态不明的操作，先看余额及两区中的实例，再做新决定。
 
 ## 如何解读状态
 
 **战斗快照**　`actions.play_card` 中的 `same_as` 指向本帧首张完全相同的牌，提交时仍用所选行的 `ref`。`cost` 是预计扣费。`required_power` 为门槛，与扣费相等时省略。按本帧 `status_fields.units` 读取单位状态行，按 `status_fields.definitions` 读取顶层 `statuses` 的定义行。`visible_change` 的 `status_changes` 按定义记录前后层数，`null` 表示该侧无此状态，0 表示零层。详见[战斗字段](mcp-context-plan.md#battle)。
 
+- **本席四维**　出发后 `self.stats` 和两种 `get_build` 的顶层 `stats` 均按魔力、精神、感知、幸运给出 `[当前值,上限]`。战斗中的当前值与面板一样包含临时变化。`current_build.attributes` 仍记录开局所选本源。未变化时增量省略 `stats`，变化时替换整个四维对象。
 - **开局与当前构筑**　`get_build()` 按定义合并相同普通卡和祝福，保留铭刻等特殊实例及遗物顺序。`details=true` 返回本席完整 `starting_build`、`current_build` 和启用卡包，包括遗物实例。未知项为 `null`。
 - **定义与实例**　操作行的 `id` 是定义编号，可用 `get_definitions` 查询。单位的 `id` 用于目标匹配，若同时给出 `instance_id` 则用后者。`ref` 来自本窗原始候选，名称、`slot` 和资料 ID 均不能授权操作。重抽、变形或换窗后重新读取本次候选。
 - **队伍等待**　`waiting_for_team=true` 表示本席已提交个人事件，或原版顶栏亮起本席的就绪标记。可用 `wait_for_change` 等待地图变化。不会显示另一席的私人选项，也不代替任何人准备。

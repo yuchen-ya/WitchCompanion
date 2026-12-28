@@ -228,7 +228,7 @@ def create_server(directory, seat="companion", *, bridge=None):
 
     @server.tool()
     async def get_build(details: bool = False) -> ToolResult:
-        """续档查本席构筑。details=true 展开当前与初始牌组、实例和卡包。"""
+        """查本席构筑。stats 各项为 [当前值,上限]。details=true 展开当前与初始牌组、实例和卡包。"""
         return tool_result(bridge.get_build(details=details))
 
     @server.tool()
@@ -246,7 +246,7 @@ def create_server(directory, seat="companion", *, bridge=None):
         after_revision: int, timeout_seconds: Annotated[float, Field(ge=0, le=60)] = 20,
         until_decision: bool = False,
     ) -> ToolResult:
-        """等 revision 变化。until_decision=true 等决策、来信、对方表情、新局或连接变化。超时仍读返回状态。"""
+        """等 revision 变化。until_decision=true 等本席新决策、来信、对方表情、重开、新局或连接变化。超时仍读返回状态。"""
         previous = bridge.last_frame
         if previous and previous["revision"] != after_revision:
             previous = None
@@ -289,8 +289,8 @@ def create_server(directory, seat="companion", *, bridge=None):
         decision_id: str, steps: Annotated[list[StepInput], Field(min_length=1, max_length=8)],
         wait_ms: WaitMs | None = None,
     ) -> ToolResult:
-        """提交本窗 ref，如 ["s1",{"ref":"c1","target":"e0"},"end_turn"]。合并确定的牌和技能，费用随机变化时只排当前一步。末步 end_turn 仅在结算后只剩结束回合时执行。
-        有 targets 必选 target，遭遇共用 encounter_targets。大厅、遭遇、进食每次一步。有 price 原样传（含 0）。选牌、重排传当前 instance_ids 短号。默认等下一决策，wait_ms=0 省末步等待。"""
+        """提交本窗 ref，如 ["s1",{"ref":"c1","target":"e0"},"end_turn"]。合并确定的牌和技能，末步 end_turn 仅在结算后只剩结束回合时执行。
+        进食、分解、领奖可分别按 hints 连做。大厅、遭遇、出售单步。有 targets 必选 target，遭遇共用 encounter_targets。有 price 原样传（含 0）。选牌、重排传当前 instance_ids 短号。默认等下一决策，wait_ms=0 省末步等待。"""
         plan = [{"ref": step} if isinstance(step, str) else step.model_dump(exclude_none=True) for step in steps]
         previous = bridge.last_frame
         if previous and previous["decision_id"] != decision_id:

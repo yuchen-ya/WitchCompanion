@@ -32,7 +32,9 @@ Subscribe on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails
 
 If you [install from source](#install-from-source), keep the Workshop copy disabled.
 
-**Upgrading to 0.9.0?** Each seat reuses card and effect descriptions across battles. Actions and waits usually return only what changed. Save, exit and back up your saves. After Steam updates the mod, click **只准备，稍后手动添加** in the host lobby. [Reconnect teammates](docs/workshop-install.md#upgrade) with their original profile numbers. Restart each MCP server, refresh the tool list and copy the new prompts.
+**[What's new in 0.10.0](CHANGELOG.md)** Teammates can check their four attributes and batch meals, card dismantling and fixed rewards. When all relic slots are full, they can sell an equipped relic before buying or choose to store the new one.
+
+**Upgrading?** Save, exit and back up your saves. After Steam updates the mod, click **只准备，稍后手动添加** in the host lobby. [Reconnect teammates](docs/workshop-install.md#upgrade) with their original profile numbers. Restart each MCP server, refresh the tool list and copy the new prompts.
 
 ## Host your first game
 
@@ -74,6 +76,7 @@ The supported setup is **one human Steam host with one to three local AI teammat
 
 | Windows · Steam edition | Test coverage |
 | --- | --- |
+| [0.10.0 three-seat playtest](docs/playtest.md#party-0100) | A human host and three agents resumed on floor 3 and cleared floor 32. The subsequent shop dialog and hidden-window screenshot fixes have only been tested offline. [MCP comparison](docs/mcp-context-plan.md#shop-0100) |
 | [0.9.0 three consecutive battles](docs/playtest.md#pair-090) | Two isolated clients received deltas on all 156 actions and waits after claiming their seats. The 60 combat responses had a median of 325 tokens and a peak of 808. See the [results and counting method](docs/mcp-context-plan.md#session-090). |
 | [0.8.2 sales, rewards and screenshots](docs/game-api.md) | Offline tests covered sale quotes, shop event cleanup, screenshot permissions and JPEG delivery. That release did not test live rewards or hidden windows. |
 | [0.8.1 coin rewards](docs/game-api.md) | Offline checks covered coin payouts and the balance cap for builds `27728236` and `27595138`. Opening a chest in a live game still needs verification. |
@@ -116,7 +119,7 @@ uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/ses
 
 The [game mod](src/Entry/NativeRoom.cs) connects the local clients to the lobby over loopback. The [MCP server](scripts/companion_mcp.py) exchanges snapshots, requests and receipts through a separate session directory for each seat. Agents call `get_state` before `claim_seat`, and can query `get_build`, `get_piles`, `get_teammates` and `get_history` on demand. Read-only game reference queries are built in. The following guides are in Chinese.
 
-**Custom MCP clients** need to handle a new response format in 0.9.0. Keep using `act(decision_id, steps)`. Track the last state and card references separately for each seat. [Merge deltas](docs/design.md#逐轮合并增量) when `base` matches the previous `revision`. Replace the state when `base` is absent. If you lose the baseline or the revisions disagree, call `get_state()` and check the last action before proceeding.
+**Custom MCP clients** can keep the 0.9.0 delta format. Continue using `act(decision_id, steps)`. Track the last state and card references separately for each seat. [Merge deltas](docs/design.md#逐轮合并增量) when `base` matches the previous `revision`. Replace the state when `base` is absent. If you lose the baseline or the revisions disagree, call `get_state()` and check the last action before proceeding.
 
 - [MCP tools and protocol](docs/design.md) · [MCP snapshot fields and measurements](docs/mcp-context-plan.md) · [Game API](docs/game-api.md) · [Knowledge base](docs/knowledge.md) · [Combat rules](docs/rules.md)
 - [Project goals](docs/goals.md) · [Playtests](docs/playtest.md) · [Building, testing and reporting issues](CONTRIBUTING.md) · [Workshop packaging and release checks](docs/release.md)

@@ -109,6 +109,23 @@ internal sealed class BuildSnapshot
         };
     }
 
+    private static JObject Stats(RoleTable role)
+    {
+        // Match StatusUI.ShowVar for this seat, including temporary battle bonuses.
+        var fight = FightManager.Instance;
+        var temporary = fight != null && fight.fightType != FightType.None ? fight.TempVarsMap : null;
+        JArray Value(string key)
+        {
+            int value = temporary != null && temporary.TryGetValue(key, out int current) ? current : role.VarsMap[key];
+            return new JArray(value, role.GetVarUpperBound(key));
+        }
+        return new JObject
+        {
+            ["魔力"] = Value("Strength"), ["精神"] = Value("Wisdom"),
+            ["感知"] = Value("Perceive"), ["幸运"] = Value("Lucky")
+        };
+    }
+
     internal void RememberStart(SessionFiles files, string seat)
     {
         var role = RoleTable.Instance;
@@ -160,6 +177,7 @@ internal sealed class BuildSnapshot
         if (role.Career != null) player["career"] = Definition(role.Career);
         player["starting_build"] = ReferenceEquals(role, startingRole) ? startingBuild : null;
         player["current_build"] = Build(role);
+        if (role.IsStarted) player["stats"] = Stats(role);
         player["skills"] = Skills(role);
         player["money"] = (int)role.Money;
         player["hp"] = role.San;

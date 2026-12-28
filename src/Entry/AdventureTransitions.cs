@@ -26,6 +26,19 @@ internal sealed class AdventureTransitions
         return !returningToMap;
     }
 
+    // ShowModalWindow disables the main canvas, but its buttons live on Upper Canvas.
+    // The curtain also disables the main canvas until its OnDestroy callback.
+    internal static bool CanvasReady(JObject state, bool curtainVisible, bool blocksRaycasts, bool modalOpen)
+    {
+        if (curtainVisible || (!blocksRaycasts && !modalOpen))
+        {
+            state["animating"] = true;
+            return false;
+        }
+        if (modalOpen) state["phase"] = "modal";
+        return true;
+    }
+
     // ShowItemShowUI enqueues immediately, then creates the popup in Update.
     // An already visible popup must still be acknowledged to drain the queue.
     internal static bool WaitingForItem(JObject state, Dictionary<string, Queue<string>> queues)

@@ -8,6 +8,7 @@ import knowledge
 
 DISPLAY_TAG = re.compile(r"</?(?:color|size)(?:=[^<>]+)?>", re.IGNORECASE)
 UNEQUIP_NOTICE = "卸到个人备用区，重新装备需在营地操作"
+CHAOS_RELIC = "relic_63"
 
 # Receipts describe this call only. Never carry a success, error or raw diagnostic forward.
 TRANSIENT = frozenset((
@@ -681,6 +682,11 @@ def _actions(view, refs, definitions):
         if key in definitions and not row.get("name"):
             row["name"] = definitions[key]["name"]
         face = _face(row)
+        if view.get("phase") == "modal" and kind in ("confirm", "cancel"):
+            if "confirmation" in view and face.get("text") == view["confirmation"]:
+                face.pop("text", None)
+            if "item" in face:
+                face["item"] = _without_instance(face["item"])
         if kind == "choose_reward" and (row.get("reward_type"), row.get("text"), row.get("description")) in (
             ("Card", "卡牌", "选择卡牌"), ("Bless", "祝福", "选择你的道路")
         ):
@@ -920,13 +926,20 @@ def _hints(view):
             hints.append("基础包计入 pack_min。先开再关，逐步核对本源联动与已选包，配置确认后按 ready 候选准备。")
     if "overclock" in kinds:
         hints.append("超频不出牌，可能致死。每件协议加 1 魔能，基础自伤为各自次数加一的平方之和。核对生命与魔能，勿自动重试。")
+    if kinds & {"play_card", "use_skill"} and any(
+            buff["definition_id"] == "buff_chaos" for buff in view[view["seat"]].get("statuses") or []):
+        hints.append("混乱下首步按现费，后续只排基础零费牌（base_zero=true）和可用技能。现费为 0 不保证基础零费，仍逐步核对。")
+    if phase == "rewards" and any(a.get("reward_type") in ("Money", "Relic") for a in actions):
+        hints.append("金币、固定遗物可连领，遗物展示可显式接 acknowledge_item。末步可开祝福或卡组，领尽可指定 finish_rewards。")
     if phase == "rewards" and view.get("card_rewards_remaining"):
         hints.append("逐组打开 Card 奖励，核对剩余组数和实际入组。")
     if reward := view.get("card_reward"):
         if reward["reserve_count"] >= reward["reserve_max"]:
-            hints.append("备选满，先 open_deck 将备选移入主牌或付费分解冗余备选。关窗后核对原组、空位和新候选。")
+            hints.append("备选满，先 open_deck 看能否免费移入主牌，仍需腾位再付费分解冗余备选。关窗后核对原组、空位和新候选。")
         else:
             hints.append("选择后核对回执中的实得与备选数量。")
+            if view.get("after_card_reward_cards"):
+                hints.append("选牌后可接 after_card_reward_cards 中一组，翻面后另选。")
     if view.get("after_blessing_cards"):
         hints.append("可依次指定祝福、acknowledge_item、after_blessing_cards 中的组。仅核对对应祝福展示后开组，选牌另决策。")
     if "close_deck" in kinds:
@@ -934,11 +947,21 @@ def _hints(view):
     if "choose_cards" in kinds:
         hints.append("instance_ids 提交 min 到 max 个不同短号，排除 selected_ids。")
     if "decompose_card" in kinds:
-        hints.append("分解须单步，扣钱销毁不可撤回。核对区域、容量和余额。")
+        hints.append("分解扣钱，不急可留到商店卖钱。批量分解不同卡逐张附原 price，核对余额和主牌下限。")
     if view.get("deck_blockers"):
         hints.append("deck_blockers 的 card_refs 只标识受限卡，不能据此报价。无法腾位时报告限制，等待接管。")
     if kinds & {"sell_card", "sell_relic"}:
-        hints.append("出售须单步，不可撤回。提交 price，预计到账看 expected_gain。")
+        hints.append("单步出售不可撤回。提交 price，预算按 expected_gain。")
+    if phase == "shop" and any(a["kind"] == "buy" and a.get("destination") == "unequipped" for a in actions):
+        hints.append("遗物满槽，直接买入备用区。可先卖弱装，核对空位再买。")
+    if phase == "modal" and "confirm" in kinds:
+        hints.append("尚未扣款。确认需附 price。取消后再买可能不再询问。")
+    if not view.get("in_battle"):
+        book = {a["kind"] for a in actions if a.get("definition_id") == CHAOS_RELIC}
+        if "sell_relic" in book:
+            hints.append("优先用 sell_relic 单步卖出《死灵之书》(relic_63) 换钱，避免开战混乱。")
+        elif book:
+            hints.append("《死灵之书》(relic_63) 开战施加混乱。避免购买或装备，固定奖励照领，之后优先卖出。")
     if any(a["kind"] == "unequip_relic" and a.get("text") == UNEQUIP_NOTICE for a in actions):
         hints.append("卸下的遗物存入个人备用区，需在营地重装。")
     if phase == "warehouse":
@@ -946,7 +969,7 @@ def _hints(view):
     if phase == "relics":
         hints.append("私人仓库取物消耗机会，满槽先卸后装，按触发顺序排列遗物。")
     if phase == "rest":
-        hints.append("先检查复活与生命上限收益，吃完重新核对。离开前检查私人仓库和装备。")
+        hints.append("可按序连吃不同食物，逐步核对复活、回血和上限收益。离开前检查私人仓库和装备。")
     if "enchantment" in view or any(action.get("preview_only") for action in actions):
         hints.append("铭刻预览只打开选牌，选后核对同一实例的 seal 和实付。")
     return hints
@@ -1047,7 +1070,7 @@ def compact_snapshot(snapshot) -> dict:
     if view.get("warehouse", {}).get("items"):
         items = [_without_instance(item) for item in view["warehouse"]["items"]]
         view["warehouse"] = view["warehouse"] | {"items": items}
-    for key in ("modifiers", "after_blessing_cards"):
+    for key in ("modifiers", "after_blessing_cards", "after_card_reward_cards"):
         if view.get(key):
             view[key] = [_without_instance(item) for item in view[key]]
     view["next"] = _next(view)
