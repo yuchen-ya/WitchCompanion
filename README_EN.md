@@ -32,7 +32,7 @@ Subscribe on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails
 
 If you [install from source](#install-from-source), keep the Workshop copy disabled.
 
-**Upgrading to 0.8.0?** Starter prompts include local stdio settings. Combat responses are smaller, and agents can request a conditional end of turn after a sequence of plays. Save, exit and stop the old MCP servers. After the update, click **只准备，稍后手动添加** in the host lobby, add the original profiles, [restart each server and refresh its tools](docs/workshop-install.md#upgrade). Custom clients need to [read status arrays and shared card details](docs/mcp-context-plan.md).
+**Upgrading to 0.8.1?** This patch fixes AI disconnects when opening a post-battle chest on game build `27728236`. Save, exit and back up your saves. After Steam updates the mod, click **只准备，稍后手动添加** in the host lobby to update the AI clients too. [Reconnect teammates](docs/workshop-install.md#upgrade) using their original profile numbers.
 
 ## Host your first game
 
@@ -72,8 +72,9 @@ The host's game save holds the entire run. The Workshop version stores the first
 
 The supported setup is **one human Steam host with one to three local AI teammates**. Rooms with multiple human players and combinations with other gameplay mods remain unverified. AI clients have separate saves and do not inherit your other mods. In native co-op, offline AI profiles start with all eligible base-game progression unlocked. DLC restrictions still apply. Your unlocks stay intact and AI teammates receive no extra in-run resources.
 
-| Windows · Steam Build `27595138` | Test coverage |
+| Windows · Steam edition | Test coverage |
 | --- | --- |
+| [0.8.1 coin rewards](docs/game-api.md) | Offline checks covered coin payouts and the balance cap for builds `27728236` and `27595138`. Opening a chest in a live game still needs verification. |
 | [0.8.0 offline replay](docs/mcp-context-plan.md#replay-080) | Seven combat responses previously saved to disk now fit in 6,197–6,894 bytes each. We verified all 54 offers. We have yet to measure a full run with this version. |
 | [0.7.0 isolated pair](docs/playtest.md#pair-070) | We tested resuming a save, combat, rewards, trades and deck changes. The first party lost on floor 24. We stopped the second test on the same floor. A complete run remains unverified for this version. |
 | [0.7.0 log replay](docs/mcp-context-plan.md#replay) | We checked 118 offers across 16 combat responses. With the same calls, the combined response bodies dropped from 58,956 to 35,747 tokens. Actual cost depends on the model and number of calls. |

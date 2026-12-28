@@ -42,7 +42,7 @@ internal sealed partial class Adventure
     private static readonly FieldInfo IgnoreTriggerUntil = typeof(DialogueUI).GetField("ignoreTriggerUntil", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo DialogueTyping = typeof(DialogueUI).GetField("typingSoundCoroutine", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo WaitingQueue = typeof(UIManager).GetField("waitingQueue", BindingFlags.NonPublic | BindingFlags.Instance)!;
-    private static readonly FieldInfo RewardMoney = typeof(BattleRewardsUI).GetField("Money", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    private static readonly FieldInfo? LegacyRewardMoney = typeof(BattleRewardsUI).GetField("Money", BindingFlags.NonPublic | BindingFlags.Instance);
     private static readonly FieldInfo MapClosing = typeof(MapSelectUI).GetField("isCloseing", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo ScriptSelecting = typeof(ScriptExecutor).GetField("deckUiSelectBusy", BindingFlags.NonPublic | BindingFlags.Static)!;
     private static readonly FieldInfo FirstRelicWarning = typeof(ShopItem).GetField("firstBuy", BindingFlags.NonPublic | BindingFlags.Static)!;
@@ -240,12 +240,11 @@ internal sealed partial class Adventure
                 if (item.RewardType == "Relic") reward["destination"] = RelicDestination;
                 if (item.RewardType == "Money" && int.TryParse(item.itemDescription, out int displayed))
                 {
-                    // Native modes add one money row. Its label is fixed at creation,
-                    // but claiming uses the current multiplier and remaining balance cap.
+                    // Build 27728236 credits the displayed row. pendingMoney sums all unclaimed rows.
                     var role = RoleTable.Instance;
                     reward["display_gain"] = displayed;
-                    reward["expected_gain"] = AdventureTransitions.ExpectedGain(
-                        (int)RewardMoney.GetValue(rewards)!, role.MoneyMultiplier, role.Money);
+                    reward["expected_gain"] = AdventureTransitions.ExpectedBattleGain(
+                        displayed, (int?)LegacyRewardMoney?.GetValue(rewards), role.MoneyMultiplier, role.Money);
                 }
                 Offer("choose_reward", () =>
                 {

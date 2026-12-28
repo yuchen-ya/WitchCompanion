@@ -109,6 +109,7 @@ RuntimeGameplayAutomationService.GetLegalActions()
 | --- | --- |
 | 房主决定遭遇 | 普通联机下 `MapManager.SelectMapOnServer` 限制非房主选择。`MapSelectUI.TryContinue` 中的准备流程需要按席位验证。战斗目标选择走单独的牌和技能路径。 |
 | 奖励入口 | `BattleRewardsUI.RandomSetCard` 和 `RandomAddBless` 都将 `RewardType` 设为 `Bless`。按 `cardIcon` 区分入口，`CardCount` 在进入三选一时递减。原版结束时会把未开组折为金币，因此剩余组数非零时不提供 `finish_rewards`。 |
+| 战后金币 | Build `27728236` 的 `SetMoney` 把同一个结算金额用于该行说明和 `CreditBattleMoney`。预计到账只需按余额上限截断，不能再乘倍率或用所有未领金币之和 `pendingMoney`。Build `27595138` 的面板仍有私有字段 `Money`，按基础额和领取时的倍率计算。 |
 | 三选一 | `CardChoiceItem.FadeIn` 在翻转结束前设置 `canClick`。等牌面转正、效果文字可见后再读现成文本，避免重新执行 `DataUpdate` 的 `InitScript`。实测 `Front/Icons` 缺失时原版回调未恢复 `ObjectGroup` 的碰撞器，但 `Trigger` 子节点的 `Image` 仍由 `GraphicRaycaster` 命中。按实际 `Button` 的启用与交互状态及备选容量绑定入口。`CardChoiceUI.Select` 将同一 `DataConfig` 加入 `UnCardList` 后延迟关闭。 |
 | 初始与当前构筑 | `GameRuntimeData.UseCardPack`、`CardPackCheck` 对应本局卡包及筛选。`SlotMachineManager.BuildInitialLoadout` 存在随机与固定来源。开局生成完成后分席记录 `RoleTable.Career`、`cardList`、`UnCardList`、`relicList`、`WithoutArmedRelicList` 和 `blessingConfigs`。职业表无法单独还原本局套牌。 |
 | 购物 | `MapManager.RpcLoadMap` 后本地 `ShopUI.SetShopItems` 设置商品。`ShopItem.TryBuy` 检查金钱和备选区等条件，`ShopUI.Flushed` 涉及刷新花费。按队友本机商品和 `RoleTable.Money` 操作，不能用房主画面的商品次序代选。 |

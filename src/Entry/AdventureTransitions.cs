@@ -43,8 +43,14 @@ internal sealed class AdventureTransitions
         return false;
     }
 
-    // Both sales and SetMoney credit the base amount through RoleTable.Money.
-    // Lucky affects the quoted amount only.
+    // Older panels credited a base amount through the Money setter. Newer ones
+    // pass the already adjusted row amount to CreditBattleMoney.
+    internal static long ExpectedBattleGain(int displayed, int? legacyBase, int multiplier, int balance) =>
+        legacyBase is int amount
+            ? ExpectedGain(amount, multiplier, balance)
+            : Math.Min(Math.Max(0, displayed), int.MaxValue - 1 - balance);
+
+    // Sales still use the Money setter. Lucky affects the quoted amount only.
     internal static long ExpectedGain(int amount, int multiplier, int balance) =>
         Math.Min(int.MaxValue - 1 - balance, (long)amount * multiplier / 100);
 }

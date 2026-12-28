@@ -41,6 +41,10 @@ internal static class AdventureTransitionContracts
             AdventureTransitions.ExpectedGain(85, 110, 200) == 93 &&
             AdventureTransitions.ExpectedGain(85, 100, int.MaxValue - 3) == 2,
             "Money estimate did not follow the native multiplier, rounding and cap");
+        Check(AdventureTransitions.ExpectedBattleGain(98, null, 110, 200) == 98 &&
+            AdventureTransitions.ExpectedBattleGain(98, null, 110, int.MaxValue - 3) == 2 &&
+            AdventureTransitions.ExpectedBattleGain(98, 85, 110, 200) == 93,
+            "Battle rewards must credit the displayed row once on new panels and the adjusted base on older panels");
         Console.WriteLine("Adventure transitions, queued items, dialogue and money estimates passed");
     }
 
