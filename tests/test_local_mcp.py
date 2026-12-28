@@ -108,6 +108,7 @@ class LocalMcpTest(unittest.IsolatedAsyncioTestCase):
         self.publish("ack", dict(request_id=request["request_id"], status="ok"))
         state = await pending
         self.assertTrue(state.structured_content["seat_claimed"])
+        self.assertNotIn("base", state.structured_content)
         heartbeat = self.root / "heartbeat.json"
         async with asyncio.timeout(5):
             while not heartbeat.exists():
@@ -121,16 +122,17 @@ class LocalMcpTest(unittest.IsolatedAsyncioTestCase):
         url = await self.read_url(process)
         async with Client(url, read_timeout_seconds=5) as client:
             await self.claim(client)
-            first = await client.call_tool("get_state", {})
+            first = await client.call_tool("get_state", {"raw": True})
+            self.assertNotIn("base", first.structured_content)
+            self.assertIn("raw", first.structured_content)
             self.assertEqual(first.structured_content["emotes"], [])
             message = await client.call_tool("send_message", {"text": "出发吧"})
             self.assertEqual(message.structured_content["status"], "queued")
             self.assertLessEqual(len(message.content[0].text.encode()), 256)
             self.assertNotIn("revision", message.structured_content)
-            waited = await client.call_tool("wait_for_change", {
-                "after_revision": first.structured_content["revision"], "timeout_seconds": 0,
-            })
-            self.assertEqual(waited.structured_content, dict(first.structured_content, timed_out=True))
+            revision = first.structured_content["revision"]
+            waited = await client.call_tool("wait_for_change", {"after_revision": revision, "timeout_seconds": 0})
+            self.assertEqual(waited.structured_content, dict(base=revision, revision=revision, next="wait", timed_out=True))
             for result in (first, message, waited):
                 self.assertEqual(json.loads(result.content[0].text), result.structured_content)
 
@@ -162,6 +164,7 @@ class LocalMcpTest(unittest.IsolatedAsyncioTestCase):
             async def call(tool, **args):
                 result = await client.call_tool(tool, args)
                 self.assertFalse(result.is_error, result.content)
+                self.assertEqual(json.loads(result.content[0].text), result.structured_content)
                 return result.structured_content
 
             async def submit(decision, action):
@@ -182,13 +185,16 @@ class LocalMcpTest(unittest.IsolatedAsyncioTestCase):
             show("card_reward", "full", [dict(kind="open_deck")], card_reward=panel)
             full = await call("get_state")
             self.assertEqual(full["card_reward"]["blocked_reason"], "reserve_full")
-            self.assertEqual(full["card_reward"]["candidates"], cards)
+            candidates = full["card_reward"]["candidates"]
+            self.assertEqual([card["slot"] for card in candidates], [1, 2, 3])
+            self.assertTrue(all("instance_id" not in card for card in candidates))
             pending, ack = await submit("full", dict(kind="open_deck"))
             show("deck", "pay", [remove | {"zone": "reserve"}, close], deck_blockers=blockers)
             self.publish("ack", ack)
             deck = await pending
+            self.assertEqual((deck["base"], deck["decision_id"], deck["next"]), (full["revision"], "pay", "act"))
             self.assertEqual(deck["deck_blockers"], [blockers[0], dict(zone="reserve", move="deck_max", card_refs=["d1"])])
-            self.assertNotIn("card_reward", deck)
+            self.assertIn("card_reward", deck["removed"])
             stale = await call("act", decision_id="pay", steps=[dict(ref="d1", price=20)])
             self.assertEqual(stale["status"], "stale")
             pending, ack = await submit("pay", remove)
@@ -197,27 +203,35 @@ class LocalMcpTest(unittest.IsolatedAsyncioTestCase):
             show("deck", "paid", [close])
             # State is already visible but the matching receipt has not arrived.
             observed = await call("get_state")
+            self.assertNotIn("base", observed)
             self.assertEqual((observed["self"]["money"], observed["self"]["reserve_count"]), (0, 0))
             self.assertFalse(pending.done())
             self.publish("ack", ack)
             self.assertEqual((await pending)["status"], "submitted")
-            self.assertEqual((await call("act", decision_id="pay", steps=[dict(ref="d1", price=22)]))["status"], "stale")
+            stale = await call("act", decision_id="pay", steps=[dict(ref="d1", price=22)])
+            self.assertEqual(stale["status"], "stale")
+            self.assertNotIn("base", stale)
+            self.assertEqual(stale["self"]["money"], 0)
             self.assertFalse((self.root / "command.json").exists())
             pending, ack = await submit("paid", close)
             panel.pop("blocked_reason")
             panel["reserve_count"] = 0
             show("card_reward", "take", [choice], card_reward=panel)
             self.publish("ack", ack)
-            self.assertEqual((await pending)["actions"]["choose_reward"][0]["slot"], 2)
+            reward = await pending
+            self.assertEqual(reward["base"], stale["revision"])
+            self.assertEqual(reward["actions"]["choose_reward"][0]["slot"], 2)
             pending, ack = await submit("take", choice)
             build["reserve"].append(dict(instance_id="candidate-1", definition_id="card_1"))
             player["reserve_count"] = 1
             show("rewards", "done", [dict(kind="finish_rewards")], card_rewards_remaining=0)
             self.publish("ack", ack)
             received = await pending
+            self.assertEqual(received["base"], reward["revision"])
+            self.assertIn(["actions", "choose_reward"], received["removed"])
             self.assertEqual(received["card_rewards_remaining"], 0)
-            self.assertEqual(received["self"]["money"], 0)
-            self.assertEqual(received["receipts"][0]["received"], build["reserve"][0])
+            self.assertEqual(received["self"], dict(reserve_count=1))
+            self.assertEqual(received["receipts"][0]["received"], dict(definition_id="card_1"))
             self.assertEqual((await call("get_build", details=True))["current_build"], build)
             self.assertEqual((await call("act", decision_id="take", steps=[dict(ref="r1")]))["status"], "stale")
             self.assertFalse((self.root / "command.json").exists())
@@ -255,6 +269,13 @@ class LocalMcpTest(unittest.IsolatedAsyncioTestCase):
         async with Client(url, mode="legacy", read_timeout_seconds=5) as client:
             self.assertTrue((await client.list_tools()).tools)
         async with Client(url, read_timeout_seconds=5) as client:
+            # A reconnecting controller cannot resume another controller's delta stream.
+            resumed = await client.call_tool("wait_for_change", {
+                "after_revision": state.structured_content["revision"], "timeout_seconds": 0,
+            })
+            self.assertNotIn("base", resumed.structured_content)
+            self.assertEqual(resumed.structured_content["next"], "claim")
+            self.assertFalse(resumed.structured_content["seat_claimed"])
             await self.claim(client)
             process.stdin.close()
             await self.check_exit(process)
@@ -476,7 +497,12 @@ class PlanTest(unittest.IsolatedAsyncioTestCase):
                 self.ack(command)
                 result = await pending
                 self.assertEqual((result["status"], result["reason"], result["stopped_at"]), ("partial", reason, 2))
-                self.assertEqual([r["request_id"] for r in result["receipts"]], [command["request_id"]])
+                self.assertEqual([r["ref"] for r in result["receipts"]], ["c1"])
+                receipt = result["receipts"][0]
+                if case in ("wrong_target", "wrong_round", "unobserved"):
+                    self.assertEqual((receipt["status"], receipt["effect_status"], receipt["target_id"]),
+                                     ("submitted", "unknown", "e0"))
+                    self.assertNotIn("request_id", receipt)
                 self.assertEqual([r["ref"] for r in result["not_attempted"]], ["end_turn"])
                 if case == "animating":
                     self.assertEqual((result["next"], result["settling"]), ("wait", True))
@@ -582,13 +608,19 @@ class PlanTest(unittest.IsolatedAsyncioTestCase):
         self.ack(command)
         result = await pending
         self.assertEqual((result["observed_count"], result["phase"]), (3, "blessing"))
-        self.assertEqual(result["receipts"][1]["received"]["instance_id"], "actual")
+        self.assertEqual(result["receipts"][1]["received"], dict(definition_id="relic_1"))
+        self.assertEqual(self.bridge.get_build(details=True)["current_build"]["relics"][0]["instance_id"], "actual")
         self.show("retry", [money, group], "rewards")
         pending = asyncio.create_task(self.bridge.act("retry", [dict(ref="r1"), dict(ref="r2")]))
         command = await self.take("choose_reward", "retry")
         self.show("changed", [group], "rewards")
         self.ack(command)
-        self.assertEqual((await pending)["reason"], "effect_unknown")
+        result = await pending
+        self.assertEqual(result["reason"], "effect_unknown")
+        receipt = result["receipts"][0]
+        self.assertEqual((receipt["ref"], receipt["effect_status"]), ("r1", "unknown"))
+        for key in ("request_id", "instance_id", "ack_ms"):
+            self.assertNotIn(key, receipt)
         self.assertFalse(self.bridge.command.exists())
 
     async def test_blessing_only_acknowledges_matching_item_and_opens_named_group(self):

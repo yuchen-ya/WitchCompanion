@@ -32,7 +32,7 @@
 
 如果选择[从源码安装](#使用自己的存档)，请勿同时启用工坊版。
 
-**升级到 0.8.2**　修正出售报价和战后金币回调，AI 可用 `get_screenshot()` 查看本席游戏画面。先保存退出并备份存档。Steam 更新后，在房主大厅点「只准备，稍后手动添加」，再刷新 MCP 工具。续档时按原档案编号[重新连接队友](docs/workshop-install.md#upgrade)。
+**升级到 0.9.0**　同一席位跨战复用已知牌面和效果，行动和等待通常只返回变化。先保存退出并备份。Steam 更新后，在房主大厅点「只准备，稍后手动添加」，按原档案编号[重新连接队友](docs/workshop-install.md#upgrade)。重启每席 MCP、刷新工具列表，再复制新版提示词。
 
 ## 第一次带 AI 开房
 
@@ -72,7 +72,8 @@
 
 | Windows · Steam 版 | 已验证的场景 |
 | --- | --- |
-| [0.8.2 交易、领奖与截图](docs/game-api.md) | 已离线验证新旧报价、商店监听清理、截图权限和 JPEG 传输。尚未实机复测领奖及隐藏窗口成像。 |
+| [0.9.0 连续三战](docs/playtest.md#pair-090) | 隔离双席领席后 156 次行动和等待都返回增量。60 次战斗返回正文中位数 325 token，峰值 808。见[逐场数据与计数口径](docs/mcp-context-plan.md#session-090)。 |
+| [0.8.2 交易、领奖与截图](docs/game-api.md) | 该版离线验证新旧报价、商店监听清理、截图权限和 JPEG 传输，未实机复测领奖及隐藏窗口成像。 |
 | [0.8.1 金币奖励](docs/game-api.md) | 已离线核对游戏 Build `27728236` 与 `27595138` 的金币结算和余额上限。尚未在游戏中复测开箱。 |
 | [0.8.0 离线回放](docs/mcp-context-plan.md#replay-080) | 7 个曾被客户端保存到文件的战斗返回降至每帧 6,197～6,894 字节，核对了 54 个候选。未实测新版整局耗时。 |
 | [0.7.0 隔离双席](docs/playtest.md#pair-070) | 验证了续档、战斗、奖励、交易和整备。首轮到第 24 层战败，第二轮同层提前结束，未验证通关。 |
@@ -117,7 +118,9 @@ uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/ses
 
 [游戏端](src/Entry/NativeRoom.cs)通过本机回环把各副本接入房间。[MCP 服务](scripts/companion_mcp.py)通过各席独立的会话目录读写快照、操作请求和回执。智能体先用 `get_state` 读取状态、用 `claim_seat` 领取席位，并可按需调用 `get_build`、`get_piles`、`get_teammates` 和 `get_history` 获取完整构筑、本席牌堆、公开队友面板与历史记录。服务内置只读知识库查询。
 
-- [交互协议与 MCP 工具](docs/design.md) · [MCP 快照字段与离线测量](docs/mcp-context-plan.md) · [原版接口](docs/game-api.md) · [游戏知识库](docs/knowledge.md) · [战斗规则](docs/rules.md)
+**自定义 MCP 客户端**　0.9.0 保留 `act(decision_id, steps)` 的调用方式，调整了返回格式。每席独立保存上一帧和面号。有 `base` 时按[合并规则](docs/design.md#逐轮合并增量)更新，无 `base` 时整份替换。基线丢失或版本不符时用 `get_state()` 恢复，先核对上次操作，避免重复执行。
+
+- [交互协议与 MCP 工具](docs/design.md) · [MCP 快照字段与测量](docs/mcp-context-plan.md) · [原版接口](docs/game-api.md) · [游戏知识库](docs/knowledge.md) · [战斗规则](docs/rules.md)
 - [项目目标](docs/goals.md) · [实测记录](docs/playtest.md) · [构建、测试与问题反馈](CONTRIBUTING.md) · [工坊打包与发布检查](docs/release.md)
 
 项目源码采用 [MIT 许可证](LICENSE)。工坊包附带的 `Mono.Cecil.dll` 也采用 [MIT 许可证](scripts/Mono.Cecil.LICENSE.txt)。游戏程序集和数据表由玩家本机的 Steam 安装提供。

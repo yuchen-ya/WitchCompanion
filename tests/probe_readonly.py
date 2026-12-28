@@ -19,6 +19,7 @@ from companion_bridge import read_json
 
 SEATS = ("host", "companion")
 READS = {"get_state", "get_history", "lookup_game", "get_definitions", "wait_for_change"}
+WINDOW_IDS = ("run_id", "battle_id")
 
 
 def window(directory, state):
@@ -31,11 +32,13 @@ def window(directory, state):
         if seat not in state and seat != state["seat"]:
             player = next((unit for unit in state.get("allies", []) if unit.get(seat)), None)
         if (not data or data.get("seat") != seat or data.get("connected") is not True
-                or any(data.get(k) != state.get(k) for k in ("run_id", "battle_id", "round", "stage"))
+                or any(k not in state or data.get(k) != state[k] for k in ("battle_number", "round", "stage"))
                 or data.get("in_battle") is not True or data.get("animating") is not False
                 or data.get("selection") or not player):
             return None
-        snapshots[seat] = {k: data.get(k) for k in ("decision_id", "actions", "events", "emotes", "recent_emotes")}
+        snapshots[seat] = {k: data.get(k) for k in (
+            *WINDOW_IDS, "decision_id", "actions", "events", "emotes", "recent_emotes",
+        )}
         if seat != state["seat"]:
             if "hand" in player or "hand_count" in player or "pending_cards" in player:
                 raise AssertionError("Another seat's private draw state is visible")
@@ -48,11 +51,18 @@ def window(directory, state):
                 or player.get("hand_count") != len(hand) or len(hand) != len(native["hand"])):
             return None
         for slot, (card, item) in enumerate(zip(hand, native["hand"]), 1):
+            seal = item.get("seal")
+            if seal:
+                seal = {k: v for k, v in seal.items() if k != "instance_id"}
             if (card["slot"], card["id"], card["cost"], card.get("required_power", card["cost"]), card.get("seal")) != (
-                    slot, item["definition_id"], item["cost"], item["required_power"], item.get("seal")):
+                    slot, item["definition_id"], item["cost"], item["required_power"], seal):
                 return None
         # Check both raw and public cards for changes across repeated reads.
         snapshots[seat]["hand"] = native["hand"]
+    for key in WINDOW_IDS:
+        value = snapshots["host"][key]
+        if not isinstance(value, str) or not value or snapshots["companion"][key] != value:
+            return None
     return snapshots
 
 
@@ -73,15 +83,16 @@ async def probe(client, directory, seat):
             raise RuntimeError(f"{tool} failed: {result.content}")
         return result.structured_content
 
-    first = await read("get_state")
-    report = {k: first.get(k) for k in ("seat", "run_id", "battle_id", "round", "stage", "revision")}
-    report.update(result="未测", reads=1)
-    if not first["synced"] or not first.get("in_battle") or first.get("stage") != "player":
+    first = await read("get_state", raw=True)
+    report = {k: first.get(k) for k in ("seat", "battle_number", "round", "stage", "revision")}
+    report.update(dict.fromkeys(WINDOW_IDS), result="未测", reads=1)
+    if first["seat"] != seat or not first["synced"] or not first.get("in_battle") or first.get("stage") != "player":
         return report | {"reason": "需要双方均已接入且处于战斗玩家阶段"}
     start = window(directory, first)
     if not start or first["self"].get("ended") is not False:
         return report | {"reason": "有动画、待结算牌、选牌、已结束行动或两端快照不完整"}
 
+    report.update({key: start[seat][key] for key in WINDOW_IDS})
     report["hands"] = {seat: costs(start[seat]["hand"])}
     playable = {a["instance_id"] for a in start[seat]["actions"] or [] if a["kind"] == "play_card"}
     report["playable"] = costs([c for c in start[seat]["hand"] if c["instance_id"] in playable])
@@ -105,13 +116,13 @@ async def probe(client, directory, seat):
 
     for _ in range(9):
         await asyncio.sleep(0.13)
-        compare(await read("get_state"))
+        compare(await read("get_state", raw=True))
         report["reads"] += 1
     final = await read("wait_for_change", after_revision=first["revision"], timeout_seconds=1)
-    compare(final)
     report["timed_out"] = final["timed_out"]
     if history != await read("get_history", details=True):
         changed.add("history")
+    compare(final)
     if changed or not final["timed_out"]:
         return report | {"changed": sorted(changed), "reason": "窗口发生变化，无法排除其他操作或结算。请暂停行动并核对记录"}
     if any(final[f"{side}_updated_ms"] == first[f"{side}_updated_ms"] for side in SEATS):

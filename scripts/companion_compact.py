@@ -1,4 +1,4 @@
-"""Compact a single permission-filtered decision view without changing bridge state."""
+"""Compact permission-filtered views and compare consecutive public frames."""
 
 from collections import Counter, defaultdict
 import re
@@ -7,6 +7,428 @@ import knowledge
 
 
 DISPLAY_TAG = re.compile(r"</?(?:color|size)(?:=[^<>]+)?>", re.IGNORECASE)
+UNEQUIP_NOTICE = "卸到个人备用区，重新装备需在营地操作"
+
+# Receipts describe this call only. Never carry a success, error or raw diagnostic forward.
+TRANSIENT = frozenset((
+    "raw", "status", "reason", "timed_out", "verification", "receipts", "submitted_count",
+    "observed_count", "stopped_at", "not_attempted", "previous_phase", "settling", "request_id",
+    "messages", "message_speakers", "hints",
+))
+MERGED = frozenset((
+    "self", "host", "companion", "actions", "definitions", "statuses", "inactive", "card_reward", "shop", "map_nodes",
+    "status_fields",
+))
+
+
+def claim_info(frame):
+    """The seat can be claimed before the client needs its catalog, board or chat."""
+    fields = ("next", "revision", "seat", "connected", "synced", "seat_available", "seat_claimed",
+              "debug_control", "phase", "floor", "battle_number", "in_battle", "actions")
+    return {k: frame[k] for k in fields if k in frame}
+
+
+FACE_FIELDS = ("id", "name", "effect", "rarity", "cost", "tags", "seal")
+
+
+def _known_rules(previous, frame):
+    """Keep descriptions, never the previous units' active effects or stacks."""
+    if known := previous.get("definitions"):
+        frame = dict(frame, definitions=known | frame.get("definitions", {}))
+    headers = previous.get("status_fields")
+    if not headers or ("statuses" in frame and "status_fields" not in frame):
+        return frame
+    fields = headers | frame.get("status_fields", {})
+    current = frame.get("statuses", {})
+    if current:
+        columns = fields["definitions"]
+        prior = headers.get("definitions", [])
+        ordered = prior + [key for key in columns if key not in prior]
+        if ordered != columns:
+            current = {key: _status_values(dict(zip(columns, values)), ordered)
+                       for key, values in current.items()}
+            fields["definitions"] = ordered
+    frame = dict(frame, status_fields=fields)
+    if "statuses" in previous or current:
+        frame["statuses"] = previous.get("statuses", {}) | current
+    return frame
+
+
+def _ally_row(unit, player):
+    """Copy equal public values once at roster creation, never link future changes."""
+    shared = [key for key, value in unit.items() if key in player and player[key] == value]
+    if len(shared) < 5 and not ("statuses" in shared and unit["statuses"]):
+        return unit
+    return dict(from_self=shared, **{k: v for k, v in unit.items() if k not in shared})
+
+
+class SessionView:
+    """The dictionary belongs to one continuous seat baseline. Event numbers are battle-local."""
+
+    def __init__(self):
+        self.by_id = defaultdict(list)
+        self.count = 0
+        self.observed = set()
+        self.hints = set()
+        self.blessings = {}
+
+    def prepare(self, frame, previous):
+        if "hints" in frame:
+            frame = frame.copy()
+            new = [hint for hint in frame.pop("hints") if hint not in self.hints]
+            if new:
+                self.hints.update(new)
+                frame["hints"] = new
+        if not frame.get("in_battle") or frame.get("battle_number") != previous.get("battle_number"):
+            self.observed.clear()
+        if frame.get("in_battle"):
+            frame = self._battle_events(frame)
+        return _known_rules(previous, self._without_repeated_names(frame))
+
+    def unavailable_frame(self, previous, frame):
+        """The last known board is informational only while a publisher is unreadable."""
+        self._remember_observations(frame)
+        current = {k: v for k, v in previous.items() if k not in TRANSIENT}
+        fields = ("revision", "connected", "synced", "seat_claimed", "snapshot_status", "next",
+                  "decision_id", "decision_ready", "actions", "emotes")
+        current.update((k, v) for k, v in frame.items() if k in fields or k in TRANSIENT)
+        return current
+
+    def _remember_observations(self, frame):
+        self.observed.update((r["observation_seq"], r["submission_seq"]) for r in frame.get("receipts", [])
+                             if r.get("effect_status") == "observed" and "observation_seq" in r
+                             and "submission_seq" in r)
+
+    def _battle_events(self, frame):
+        self._remember_observations(frame)
+        if frame.get("recent_events") and "raw" not in frame:
+            frame = frame.copy()
+            events = _battle_events(frame, self.observed)
+            if events:
+                frame["recent_events"] = events
+            else:
+                del frame["recent_events"]
+        return frame
+
+    def _without_repeated_names(self, frame):
+        if "definitions" not in frame:
+            return frame
+        shown = {(row.get("definition_id"), row.get("name")) for row in frame.get("selection_cards", [])}
+        for group in ("play_card", "overclock", "use_skill", "choose_reward", "move_card"):
+            shown.update((row.get("id"), row.get("name")) for row in frame["actions"].get(group, []))
+        for group in ("hand", "skills"):
+            shown.update((row.get("id"), row.get("name")) for row in frame.get("inactive", {}).get(group, []))
+        definitions = {}
+        for key, item in frame["definitions"].items():
+            if item.keys() == {"name"} and ((key, item["name"]) in shown or any(
+                    face["name"] == item["name"] for _, face in self.by_id.get(key, ()))):
+                continue
+            definitions[key] = item
+        result = frame.copy()
+        if definitions:
+            result["definitions"] = definitions
+        else:
+            del result["definitions"]
+        return result
+
+    def _row(self, row, additions, *, skill=False):
+        key = row.get("id", row.get("definition_id"))
+        if not key or not row.get("effect") or not row.get("name"):
+            return row
+        # Targets, instance links, availability, cooldown and position are local to the offer.
+        face = {"id": key}
+        for field in ("name", "effect", "rarity", "tags", "seal"):
+            if field in row:
+                face[field] = row[field]
+        if not skill and "cost" in row:
+            face["cost"] = row["cost"]
+        local = {k: v for k, v in row.items() if k not in face and k != "definition_id"}
+        if "cost" in face and local.get("required_power") == face["cost"]:
+            local.pop("required_power", None)
+        versions = self.by_id[key]
+        for code, known in versions:
+            if known == face:
+                return dict(f=code, **local)
+
+        self.count += 1
+        code = f"f{self.count}"
+        # Prefer a known effect even when its cost or other attributes changed.
+        compatible = (pair for pair in versions if pair[1].keys() <= face.keys())
+        base = max(compatible, key=lambda pair: pair[1]["effect"] == face["effect"], default=None)
+        versions.append((code, face))
+        if base:
+            source, original = base
+            entry = dict(like=source, **_changed_fields(original, face, False))
+        elif all(key in face for key in FACE_FIELDS[:len(face)]):
+            entry = [face[key] for key in FACE_FIELDS[:len(face)]]
+        else:
+            entry = face
+        additions[code] = entry
+        return dict(f=code, **local)
+
+    def _deck_rows(self, group, rows, additions):
+        if isinstance(rows, dict):
+            if group == "decompose_card":
+                return rows
+            return {ref: self._row(row, additions) for ref, row in rows.items()}
+        result = []
+        for row in rows:
+            if group == "decompose_card" and row.keys() == {"ref", "zone", "price", "same_card_as"}:
+                result.append([row["ref"], row["zone"], row["price"], row["same_card_as"]])
+                continue
+            if group == "move_card" and row.keys() == {"ref", "destination", "id", "name"}:
+                identity = next((code for code, face in self.by_id.get(row["id"], ())
+                                 if face["name"] == row["name"]), None)
+                if identity:
+                    result.append([row["ref"], row["destination"], identity])
+                    continue
+            result.append(self._row(row, additions) if group == "move_card" else row)
+        return result
+
+    def _status_effects(self, body, frame):
+        # A blessing and the status it creates can have different IDs. Share only literal text.
+        player = body.get("self") or {}
+        partner = (player.get("preparation") or {}).get("partner") or {}
+        blessing = partner.get("blessing")
+        if blessing and blessing.get("effect") and blessing.get("definition_id"):
+            self.blessings[blessing["definition_id"]] = blessing
+        columns = frame.get("status_fields", {}).get("definitions", [])
+        if not self.blessings or not body.get("statuses") or "effect" not in columns:
+            return
+        index = columns.index("effect")
+        rules = body["statuses"] = body["statuses"].copy()
+        for name, values in rules.items():
+            for key, prior in self.blessings.items():
+                if name == prior.get("name") and len(values) > index and values[index] == prior["effect"]:
+                    rules[name] = values.copy()
+                    rules[name][index] = dict(effect_of=key)
+                    break
+
+    def _intent_rows(self, unit, additions):
+        if not unit.get("visible_intents"):
+            return unit
+        intents = [self._row(row, additions) for row in unit["visible_intents"]]
+        return unit | {"visible_intents": [r["f"] if r.keys() == {"f"} else r for r in intents]}
+
+    def encode(self, body, frame):
+        """Encode only rows crossing the wire. Keep the delta baseline fully expanded."""
+        result = body.copy()
+        additions = {}
+        self._status_effects(result, frame)
+        if "actions" in body:
+            actions = result["actions"] = body["actions"].copy()
+            for group in ("play_card", "overclock", "use_skill", "choose_reward"):
+                if group in actions:
+                    actions[group] = [self._row(row, additions, skill=group == "use_skill") for row in actions[group]]
+            for group in ("move_card", "decompose_card"):
+                if group in actions:
+                    actions[group] = self._deck_rows(group, actions[group], additions)
+            cards = actions.get("play_card", [])
+            if any("f" in row for row in cards) and all(
+                    "slot" in row and row["ref"] == f"c{row['slot']}" for row in cards):
+                actions["play_card"] = {
+                    row["ref"]: row["f"] if row.keys() == {"ref", "slot", "f"}
+                    else {k: v for k, v in row.items() if k not in ("ref", "slot")}
+                    for row in cards
+                }
+        if "inactive" in body:
+            inactive = result["inactive"] = body["inactive"].copy()
+            for group in ("hand", "skills"):
+                if group not in inactive:
+                    continue
+                rows = [self._row(row, additions, skill=group == "skills") for row in inactive[group]]
+                if all(row.keys() == {"slot", "f"} and row["slot"] == n for n, row in enumerate(rows, 1)):
+                    rows = [row["f"] for row in rows]
+                inactive[group] = rows
+        if body.get("selection_cards"):
+            rows = [self._row(row, additions) for row in body["selection_cards"]]
+            choices = result.get("actions", {}).get("choose_cards", [])
+            if (len(choices) == 1 and all(row.keys() == {"instance_id", "f"} for row in rows)
+                    and len({row["instance_id"] for row in rows}) == len(rows)
+                    and [row["instance_id"] for row in rows] == choices[0].get("instance_ids")):
+                # A single ordered mapping supplies the exact legal instance list and each face.
+                result["selection_cards"] = {row["instance_id"]: row["f"] for row in rows}
+                result["actions"]["choose_cards"] = [{k: v for k, v in choices[0].items() if k != "instance_ids"}]
+            else:
+                result["selection_cards"] = rows
+        if isinstance(body.get("allies"), list) and frame.get("self"):
+            result["allies"] = [_ally_row(unit, frame["self"]) for unit in body["allies"]]
+        if enemies := body.get("enemies"):
+            if isinstance(enemies, dict):
+                result["enemies"] = {key: self._intent_rows(unit, additions) for key, unit in enemies.items()}
+            else:
+                result["enemies"] = [self._intent_rows(unit, additions) for unit in enemies]
+        if additions:
+            result["faces"] = additions
+        return result
+
+
+def _battle_events(frame, observed):
+    """Keep hits, teammate plays and ambiguous evidence. Full event order stays in history."""
+    units = [frame["self"], *frame.get("allies", []), *frame.get("enemies", [])]
+    visible = {u.get("instance_id", u.get("id")): u for u in units if u}
+
+    def already_visible(change):
+        unit = visible.get(change.get("instance_id"))
+        if not unit or change.keys() - {"instance_id", "hp", "hp_delta", "shield", "shield_delta", "status_changes"}:
+            return False
+        for field in ("hp", "shield"):
+            if field in change or field + "_delta" in change:
+                if field not in change or change[field] != unit.get(field):
+                    return False
+        if change.get("status_changes"):
+            if frame.get("status_fields", {}).get("units", [])[:2] != ["name", "stacks"]:
+                return False
+            rules = frame.get("statuses", {})
+            stacks = {rules[s[0]][0]: s[1] for s in unit.get("statuses") or [] if len(s) > 1 and s[0] in rules}
+            for key, (_, after) in change["status_changes"].items():
+                if key not in stacks or stacks[key] != after:
+                    return False
+        return True
+
+    result = []
+    for event in frame["recent_events"]:
+        if (event["event"] == "observed" and event["source"] == frame["seat"]
+                and (event["seq"], event.get("submission_seq")) in observed):
+            continue
+        if (event["event"] == "visible_change" and event.get("changes")
+                and all(already_visible(change) for change in event["changes"])):
+            continue
+        result.append(event)
+    return result
+
+
+def _short_receipts(delta, previous):
+    receipts = delta.get("receipts", [])
+    if (delta.get("status") != "submitted" or not receipts or "verification" in delta
+            or any("receipt_source" in row or row.get("status") != "submitted" for row in receipts)):
+        return
+    names = {row["ref"]: row["name"] for kind in ("play_card", "use_skill")
+             for row in previous["actions"].get(kind, []) if row.get("name")}
+    short = []
+    for row in receipts:
+        item = {k: v for k, v in row.items() if k not in ("step", "status")}
+        if item.get("effect_status") == "observed" and "observation_seq" in item:
+            del item["effect_status"]
+        if "name" in item and names.get(item.get("ref")) == item["name"]:
+            del item["name"]
+        short.append(item)
+    delta["receipts"] = short
+    del delta["submitted_count"], delta["observed_count"]
+
+
+def _status_delta(old, new):
+    """Patch rows by unique name only when replacements and appends preserve their order."""
+    before = {row[0]: row for row in old}
+    after = {row[0]: row for row in new}
+    if len(before) != len(old) or len(after) != len(new) or None in before or None in after:
+        return new
+    order = [name for name in before if name in after] + [name for name in after if name not in before]
+    if order != list(after):
+        return new
+    changed = [row for name, row in after.items() if before.get(name) != row]
+    if len(changed) == len(new):
+        return new
+    patch = {"set": changed} if changed else {}
+    if dropped := [name for name in before if name not in after]:
+        patch["drop"] = dropped
+    return patch
+
+
+def _changed_fields(old, new, patch_statuses):
+    changes = {k: v for k, v in new.items() if k not in old or old[k] != v}
+    if patch_statuses and changes.get("statuses") and old.get("statuses"):
+        changes["statuses"] = _status_delta(old["statuses"], new["statuses"])
+    return changes
+
+
+def _unit_delta(old, new, patch_statuses):
+    # A changed roster or ambiguous identity needs the original list.
+    if len(old) != len(new):
+        return new
+    changes = {}
+    seen = set()
+    for before, unit in zip(old, new):
+        key = unit.get("instance_id", unit.get("id"))
+        if (not isinstance(key, str) or not key or key in seen
+                or key != before.get("instance_id", before.get("id"))):
+            return new
+        seen.add(key)
+        if before != unit:
+            fields = _changed_fields(before, unit, patch_statuses)
+            if removed := [name for name in before if name not in unit]:
+                fields["removed"] = removed
+            changes[key] = fields
+    return changes
+
+
+def _log_delta(old, new):
+    # The visible log may slide forward or be rewritten by event coalescing.
+    start = next((i for i, row in enumerate(old) if row == new[0]), None)
+    if start is None:
+        return new
+    keep = len(old) - start
+    if old[start:] != new[:keep]:
+        return new
+    return dict(keep=keep, add=new[keep:])
+
+
+def snapshot_delta(previous, current, *, after_message=0):
+    """Compare public fields only. Ordered groups change atomically when refs or positions shift."""
+    delta = dict(base=previous["revision"], revision=current["revision"], next=current["next"])
+    removed = [key for key in previous if key not in current and key not in TRANSIENT]
+    columns = current.get("status_fields", {}).get("units", [])
+    prior_columns = previous.get("status_fields", {}).get("units", [])
+    common = min(len(columns), len(prior_columns))
+    patch_statuses = common > 0 and columns[0] == "name" and columns[:common] == prior_columns[:common]
+    for key, value in current.items():
+        if key in ("messages", "message_speakers"):
+            continue
+        if key in TRANSIENT or (key == "decision_id" and current["next"] == "act"):
+            delta[key] = value
+            continue
+        old = previous.get(key)
+        if key in previous and old == value:
+            continue
+        if key in MERGED and isinstance(old, dict) and isinstance(value, dict):
+            removed.extend([key, name] for name in old if name not in value)
+            changes = _changed_fields(old, value, patch_statuses and key in ("self", "host", "companion"))
+            if key == "self" and isinstance(changes.get("preparation"), dict) and isinstance(old.get("preparation"), dict):
+                before = old["preparation"]
+                after = value["preparation"]
+                removed.extend([key, "preparation", name] for name in before if name not in after)
+                changes["preparation"] = _changed_fields(before, after, False)
+                if not changes["preparation"]:
+                    del changes["preparation"]
+            if key == "actions":
+                for kind in ("move_card", "decompose_card"):
+                    if kind not in changes or not old.get(kind):
+                        continue
+                    rows = changes[kind]
+                    if [r["ref"] for r in rows] == [r["ref"] for r in old[kind]]:
+                        changes[kind] = {r["ref"]: {k: v for k, v in r.items() if k != "ref"}
+                                         for r, prior in zip(rows, old[kind]) if r != prior}
+                for kind in ("play_card", "overclock", "eat_food", "choose_encounter"):
+                    if kind in changes and old.get(kind):
+                        offers = changes[kind] = changes[kind].copy()
+                        _share_faces(offers, previous=old[kind])
+            if changes:
+                delta[key] = changes
+        elif key in ("allies", "enemies") and old and previous.get("battle_number") == current.get("battle_number"):
+            delta[key] = _unit_delta(old, value, patch_statuses)
+        elif key in ("recent_events", "recent_emotes") and old and value:
+            delta[key] = _log_delta(old, value)
+        else:
+            delta[key] = value
+    if removed:
+        delta["removed"] = removed
+    _short_receipts(delta, previous)
+    if messages := [m for m in current.get("messages", []) if m["seq"] > after_message]:
+        delta["messages"] = messages
+        if "message_speakers" in current:
+            speakers = current["message_speakers"]
+            delta["message_speakers"] = {m["speaker"]: speakers[m["speaker"]] for m in messages}
+    return delta
 
 
 def _display(value):
@@ -21,8 +443,12 @@ def _display(value):
     for key, child in value.items():
         if key == "effect" and isinstance(child, str):
             item = DISPLAY_TAG.sub("", child)
+            if "cooldown" in value:
+                # Unity wraps the cooldown suffix in the same color span as the rule.
+                suffix = f"剩余冷却:{value['cooldown']}"
+                item = item.rstrip().removesuffix(suffix).rstrip().replace("<br>", "\n")
         elif (key == "face" and child == "") or (
-                key == "tags" and isinstance(child, list) and child and all(tag == "" for tag in child)):
+                key == "tags" and isinstance(child, list) and all(tag == "" for tag in child)):
             if result is value:
                 result = value.copy()
             del result[key]
@@ -36,14 +462,10 @@ def _display(value):
     return result
 
 
-def _lobby_action(action, origins, detailed):
-    if action["kind"] == "choose_career" and not detailed:
-        return {k: v for k, v in action.items() if k not in ("title", "skills")}
+def _lobby_action(action, origins):
     if action["kind"] != "configure_build":
         return action
     slot = action["slot"]
-    if slot == "partner" and not detailed and action.get("blessing"):
-        return action | {"blessing": {k: v for k, v in action["blessing"].items() if k != "effect"}}
     if slot in ("main", "secondary") and action.get("attribute") in origins:
         origin = origins[action["attribute"]]
         result = action.copy()
@@ -55,21 +477,19 @@ def _lobby_action(action, origins, detailed):
     return action
 
 
-def _lobby(view, detailed):
+def _lobby(view):
     seat = view["seat"]
     player = view[seat]
     if not player or not player.get("preparation"):
         return
-    preparation = player["preparation"]
+    # Career selection regenerates an instance even when its public data is identical.
+    preparation = player["preparation"].copy()
+    for key in ("career", "partner"):
+        if preparation.get(key):
+            preparation[key] = _without_instance(preparation[key])
+    view[seat] = player | {"preparation": preparation}
     origins = preparation.get("origins", {})
-    view["actions"] = [_lobby_action(action, origins, detailed) for action in view["actions"]]
-    if not detailed and origins:
-        choices = origins.copy()
-        for key, origin in origins.items():
-            if origin.get("talents"):
-                talents = [{k: v for k, v in talent.items() if k != "effect"} for talent in origin["talents"]]
-                choices[key] = origin | {"talents": talents}
-        view[seat] = player | {"preparation": preparation | {"origins": choices}}
+    view["actions"] = [_lobby_action(action, origins) for action in view["actions"]]
 
 
 # Number the ordered, permission-filtered offers, never the visible hand or sorted rows.
@@ -102,6 +522,16 @@ def action_refs(actions):
     return dict(pair for pair in unique.values() if pair)
 
 
+def choice_refs(offer):
+    """Only the ordered choices in this decision can be submitted."""
+    return {f"i{i}": instance for i, instance in enumerate(offer["instance_ids"], 1)}
+
+
+def decision_ref(decision, number):
+    """Give native GUID windows a short public name. Already short names need no alias."""
+    return f"d{number}" if decision and len(decision) == 32 else decision
+
+
 def _next(view):
     if view.get("snapshot_status") == "unavailable":
         return "wait"
@@ -127,17 +557,18 @@ def _without_instance(item):
     return {k: v for k, v in item.items() if k != "instance_id"}
 
 
-def _face(item, *, retain_instance=False, battle=False):
+def _face(item):
     row = item.copy()
     if "definition_id" in row:
         row["id"] = row.pop("definition_id")
-    if not retain_instance:
-        row.pop("instance_id", None)
-        row.pop("card_id", None)
-    if battle and row.get("seal"):
+    row.pop("instance_id", None)
+    row.pop("card_id", None)
+    if isinstance(row.get("seal"), dict):
         row["seal"] = _without_instance(row["seal"])
     if "cost" in row and row.get("required_power") is not None and row["required_power"] == row["cost"]:
         del row["required_power"]
+    if "cooldown" in row and row.get("popularity_cost") is None:
+        row.pop("popularity_cost", None)
     return row
 
 
@@ -170,6 +601,9 @@ def _deck(view, refs):
                 cards[instance] = row
             elif row.get("id") == cards[instance].get("id"):
                 row["same_card_as"] = cards[instance]["ref"]
+                for key in ("name", "id"):
+                    if row.get(key) == cards[instance].get(key):
+                        row.pop(key, None)
     if not view.get("deck_blockers"):
         return
     groups = {}
@@ -191,6 +625,25 @@ def _actions(view, refs, definitions):
     player = view["self"]
     groups = {}
     sources = {}
+    # Hand selection, deck selection and relic ordering are separate windows.
+    # Number available choices first, independently of hand and UI order.
+    links = {}
+    choice = refs.get("choose_cards") or refs.get("reorder_relics")
+    if choice:
+        links = {instance: ref for ref, instance in choice_refs(choice).items()}
+
+    def link(instance):
+        return links.setdefault(instance, f"i{len(links) + 1}")
+
+    def linked_item(item):
+        row = _without_instance(item)
+        instance = row.pop("card_id", item.get("instance_id"))
+        if instance in links:
+            row["instance_id"] = links[instance]
+        if row.get("seal"):
+            row["seal"] = _without_instance(row["seal"])
+        return row
+
     if view.get("in_battle") and player:
         for key in ("hand", "skills"):
             if player.get(key) is not None:
@@ -227,11 +680,38 @@ def _actions(view, refs, definitions):
         key = row.get("definition_id")
         if key in definitions and not row.get("name"):
             row["name"] = definitions[key]["name"]
-        # Leave links to raw instances where another panel field uses those same IDs.
-        linked = view.get("selection") or kind in (
-            "reorder_relics", "unequip_relic", "equip_relic", "sell_relic", "choose_enchant_card",
-        )
-        groups.setdefault(kind, []).append(dict(ref=ref, **_face(row, retain_instance=linked, battle=view.get("in_battle"))))
+        face = _face(row)
+        if kind == "choose_reward" and (row.get("reward_type"), row.get("text"), row.get("description")) in (
+            ("Card", "卡牌", "选择卡牌"), ("Bless", "祝福", "选择你的道路")
+        ):
+            del face["text"], face["description"]
+        if kind == "unequip_relic" and face.get("text") == UNEQUIP_NOTICE:
+            del face["text"]
+        if kind == "choose_enchant_card" and row.get("seal") and "enchantment" in view:
+            # The pending seal is shared by every card on the same preview panel.
+            if all(view["enchantment"].get(k) == v for k, v in row["seal"].items()):
+                del face["seal"]
+        if "instance_ids" in row:
+            face["instance_ids"] = [links[i] for i in row["instance_ids"]]
+            if "selected_ids" in row:
+                face["selected_ids"] = [link(i) for i in row["selected_ids"]]
+        elif kind == "deselect_card":
+            # Deck choices identify physical cards, but a click targets a UI row.
+            face["instance_id"] = link(row["card_id"] if view["selection"] == "Deck" else instance)
+        elif kind in ("unequip_relic", "equip_relic", "sell_relic", "share_relic"):
+            face["instance_id"] = link(instance)
+        groups.setdefault(kind, []).append(dict(ref=ref, **face))
+    encounters = groups.get("choose_encounter", [])
+    if len(encounters) > 1 and encounters[0].get("targets"):
+        targets = encounters[0]["targets"]
+        if all(row.get("targets") == targets for row in encounters):
+            view["encounter_targets"] = targets
+            for row in encounters:
+                del row["targets"]
+    if player and player.get("equipped_relics"):
+        player["equipped_relics"] = [linked_item(item) for item in player["equipped_relics"]]
+    if "selection_cards" in view:
+        view["selection_cards"] = [linked_item(item) for item in view["selection_cards"]]
     # Deck has its own instance list. Hand-based selectors still need the hand IDs.
     hand_selection = view.get("selection") not in (None, "Deck")
     inactive = {}
@@ -239,10 +719,14 @@ def _actions(view, refs, definitions):
         remaining = [(slot, item) for slot, item in enumerate(items, 1) if slot not in matched[key]]
         if key in ("candidates", "items"):
             panel = "shop" if key == "items" else "card_reward"
-            view[panel] = view[panel] | {key: [item for _, item in remaining]}
+            view[panel] = view[panel] | {key: [dict(slot=slot, **_without_instance(item)) for slot, item in remaining]}
         elif remaining:
-            inactive[key] = [dict(slot=slot, **_face(item, retain_instance=hand_selection, battle=True))
-                             for slot, item in remaining]
+            inactive[key] = []
+            for slot, item in remaining:
+                face = _face(item)
+                if key == "hand" and hand_selection and item.get("instance_id") in links:
+                    face["instance_id"] = links[item["instance_id"]]
+                inactive[key].append(dict(slot=slot, **face))
     if inactive:
         view["inactive"] = inactive
     view["actions"] = groups
@@ -267,20 +751,31 @@ def _merge_ally(view, other):
     del view[other]
 
 
-def _share_card_faces(cards):
-    """Keep every offer and slot. Only the first identical face carries its details."""
+def _share_faces(offers, *, previous=None):
+    """Reuse only an exact face. The current ref and slot always come from the new offer."""
     seen = defaultdict(list)
-    for index, card in enumerate(cards):
-        if "slot" not in card or "id" not in card:
+
+    def face(row):
+        return {k: v for k, v in row.items() if k not in ("ref", "slot")}
+
+    if previous is not None:
+        for row in previous:
+            if "same_as" not in row:
+                seen[row.get("id", row.get("text"))].append((row["ref"], face(row)))
+    for index, row in enumerate(offers):
+        if "same_as" in row or (previous is None and ("slot" not in row or "id" not in row)):
             continue
-        face = {k: v for k, v in card.items() if k not in ("ref", "slot")}
-        copies = seen[card["id"]]
-        for ref, previous in copies:
-            if face == previous:
-                cards[index] = dict(ref=card["ref"], slot=card["slot"], same_as=ref)
+        fields = face(row)
+        copies = seen[row.get("id", row.get("text"))]
+        for ref, original in copies:
+            if fields == original:
+                short = {k: row[k] for k in ("ref", "slot") if k in row}
+                short["prev" if previous is not None else "same_as"] = ref
+                offers[index] = short
                 break
         else:
-            copies.append((card["ref"], face))
+            if previous is None:
+                copies.append((row["ref"], fields))
 
 
 def _units(view, definitions):
@@ -323,11 +818,13 @@ def _units(view, definitions):
         if not unit:
             return unit
         row = unit.copy()
+        if not view.get("in_battle") and not view.get("lobby"):
+            row.pop("id", None)
         if row.get("instance_id") and row.get("id", row["instance_id"]) == row["instance_id"]:
             row["id"] = row.pop("instance_id")
         if row.get("character_name") == row.get("name"):
             row.pop("character_name", None)
-        if row.get("career") and view.get("in_battle"):
+        if row.get("career"):
             row["career"] = _without_instance(row["career"])
         if row.get("relation") == "enemy" and row.get("kind") == "enemy":
             del row["relation"], row["kind"]
@@ -412,14 +909,13 @@ def _change(change):
     return result
 
 
-def _hints(view, detailed):
+def _hints(view):
     phase = view.get("phase")
     actions = view["actions"]
     kinds = {action["kind"] for action in actions}
     hints = []
     if phase == "lobby" and (view[view["seat"]] or {}).get("preparation"):
-        if detailed:
-            hints.append("按主动、被动和费用选伙伴、本源与卡包。档案默认勾选不代表推荐，查包内清单用 get_definitions(details=true)。")
+        hints.append("按主动、被动和费用选伙伴、本源与卡包。档案默认勾选不代表推荐，查包内清单用 get_definitions(details=true)。")
         if "configure_build" in kinds:
             hints.append("基础包计入 pack_min。先开再关，逐步核对本源联动与已选包，配置确认后按 ready 候选准备。")
     if "overclock" in kinds:
@@ -436,13 +932,15 @@ def _hints(view, detailed):
     if "close_deck" in kinds:
         hints.append("可连续移牌，再明确指定 close_deck；需要地图准备时另列 map_ready，实际出现才执行。")
     if "choose_cards" in kinds:
-        hints.append("从 instance_ids 选 min 至 max 个不同实例，不重复 selected_ids；撤选单独用 deselect_card。")
+        hints.append("instance_ids 提交 min 到 max 个不同短号，排除 selected_ids。")
     if "decompose_card" in kinds:
-        hints.append("分解扣钱销毁，无法撤销。核对区域、容量和余额。")
+        hints.append("分解须单步，扣钱销毁不可撤回。核对区域、容量和余额。")
     if view.get("deck_blockers"):
         hints.append("deck_blockers 的 card_refs 只标识受限卡，不能据此报价。无法腾位时报告限制，等待接管。")
     if kinds & {"sell_card", "sell_relic"}:
-        hints.append("出售不可撤销。提交 price，预计到账看 expected_gain，核对构筑和余额。")
+        hints.append("出售须单步，不可撤回。提交 price，预计到账看 expected_gain。")
+    if any(a["kind"] == "unequip_relic" and a.get("text") == UNEQUIP_NOTICE for a in actions):
+        hints.append("卸下的遗物存入个人备用区，需在营地重装。")
     if phase == "warehouse":
         hints.append("共享仓库先沟通，核对剩余次数，勿取队友预留物品。")
     if phase == "relics":
@@ -465,8 +963,8 @@ def _events(events):
         # Replayed UI hits are neither authoritative damage nor a second hit.
         if kind == "hit_display":
             continue
-        omit = {"elapsed_ms", "stage", "change_source", "evidence"}
-        if kind in ("observed", "burned", "overclock") and event.get("definition_id"):
+        omit = {"elapsed_ms", "stage", "change_source", "evidence", "request_id"}
+        if kind in ("submitted", "observed", "burned", "overclock") and event.get("definition_id"):
             omit.update(("card_id", "instance_id"))
         row = {k: v for k, v in event.items() if k not in omit}
         if kind == "visible_change":
@@ -503,37 +1001,75 @@ def _definitions(view, definitions):
         row = {k: v for k, v in item.items() if k in fields}
         if row:
             result[key] = row
-    view["definitions"] = result
+    if result:
+        view["definitions"] = result
 
 
-def _receipt(receipt):
-    if receipt.get("status") == "unconfirmed" or receipt.get("effect_status") == "unknown":
+def _receipt(receipt, view):
+    verification = view.get("verification")
+    if verification and receipt.get("request_id") == verification["request_id"]:
+        # The full evidence is already in verification, including the original instance.
+        return {k: v for k, v in receipt.items() if k in ("ref", "step", "status", "effect_status")}
+    if receipt.get("status") == "unconfirmed" or (
+            view.get("snapshot_status") == "unavailable" and "request_id" in receipt
+            and receipt.get("effect_status") != "observed"):
         return receipt
-    omit = {"ack_ms", "followup_ms"}
+    omit = {"ack_ms", "followup_ms", "instance_id", "instance_ids"}
+    # Only the chosen enchantment needs an instance for comparison with the later build.
+    if receipt.get("kind") == "choose_enchant_card" and receipt.get("status") == "submitted":
+        omit.remove("instance_id")
+    if "receipt_source" not in receipt:
+        omit.add("request_id")
     if receipt.get("name") and receipt.get("kind") in ("play_card", "use_skill"):
-        omit.update(("instance_id", "definition_id"))
+        omit.add("definition_id")
         if receipt.get("ref"):
             omit.add("kind")
-    return {k: v for k, v in receipt.items() if k not in omit and v is not None}
+    if receipt.get("ref") == receipt.get("kind"):
+        omit.add("kind")
+    row = {k: v for k, v in receipt.items() if k not in omit and v is not None}
+    if "received" in row:
+        row["received"] = _without_instance(row["received"])
+        if row["received"].get("seal"):
+            row["received"]["seal"] = _without_instance(row["received"]["seal"])
+    return row
 
 
-def compact_snapshot(snapshot, *, detailed_lobby: bool) -> dict:
+def compact_snapshot(snapshot) -> dict:
     view = snapshot.copy()
-    if view.get("run_id") and view.get("adventure_id") == view["run_id"]:
-        del view["adventure_id"]
+    for key in ("run_id", "adventure_id", "battle_id", "ack_ms", "followup_ms"):
+        view.pop(key, None)
+    if view.get("status") != "unconfirmed":
+        view.pop("request_id", None)
+    if view.get("reason") is None:
+        view.pop("reason", None)
+    if view.get("manual") is False:
+        del view["manual"]
+    if view.get("warehouse", {}).get("items"):
+        items = [_without_instance(item) for item in view["warehouse"]["items"]]
+        view["warehouse"] = view["warehouse"] | {"items": items}
+    for key in ("modifiers", "after_blessing_cards"):
+        if view.get(key):
+            view[key] = [_without_instance(item) for item in view[key]]
     view["next"] = _next(view)
     refs = action_refs(view["actions"]) if view["next"] == "act" else {}
     if view["next"] == "act" and not refs:
         view.update(next="stop", reason="invalid_offers")
     view["decision_ready"] = view["next"] == "act"
-    hints = _hints(view, detailed_lobby)
+    hints = _hints(view)
     if hints:
         view["hints"] = hints
     definitions = view.pop("definitions")
     if view.get("phase") == "lobby":
-        _lobby(view, detailed_lobby)
+        _lobby(view)
         if refs:
             refs = action_refs(view["actions"])
+    if view.get("phase") == "map" and view.get("options"):
+        options = view["options"]
+        if all(row.keys() == {"slot", "text"} for row in options):
+            nodes = {row["slot"]: row["text"] for row in options}
+            if len(nodes) == len(options):
+                view["map_nodes"] = nodes
+                del view["options"]
     view["self"] = view.pop(view["seat"])
     _chat(view)
     _units(view, definitions)
@@ -541,9 +1077,7 @@ def compact_snapshot(snapshot, *, detailed_lobby: bool) -> dict:
     view["recent_events"] = _events(view["recent_events"])
     for key in ("receipts", "not_attempted"):
         if key in view:
-            view[key] = [_receipt(r) for r in view[key]]
-    if view.get("phase") != "lobby":
-        _definitions(view, definitions)
+            view[key] = [_receipt(r, view) for r in view[key]]
     if "recent_emotes" in view:
         view["recent_emotes"] = [e for e in view["recent_emotes"]
                                  if e.get("battle_number", view.get("battle_number")) == view.get("battle_number")]
@@ -556,25 +1090,20 @@ def compact_snapshot(snapshot, *, detailed_lobby: bool) -> dict:
         if field in view:
             view[field] = _display(view[field])
     if view["seat_claimed"] and view["connected"]:
-        for key in ("host_status", "companion_status", "host_updated_ms", "companion_updated_ms", "room_open"):
+        for key in ("host_status", "companion_status", "host_updated_ms", "companion_updated_ms", "room_open", "seat_available"):
             view.pop(key, None)
+    for key in ("messages", "recent_events", "recent_emotes", "missing", "modifiers"):
+        if view.get(key) == []:
+            del view[key]
+    if view.get("phase") != "lobby":
+        _definitions(view, definitions)
     if view.get("in_battle"):
         _status_tables(view)
-        _share_card_faces(view["actions"].get("play_card", []))
-        for key in ("ack_ms", "followup_ms", "resumed_battles"):
-            view.pop(key, None)
+        _share_faces(view["actions"].get("play_card", []))
+        view.pop("resumed_battles", None)
         if view["self"]:
-            relics = view["self"].get("equipped_relics")
-            if relics:
-                view["self"]["equipped_relics"] = [_without_instance(item) for item in relics]
             for key in ("deck_min", "deck_max", "reserve_max"):
                 view["self"].pop(key, None)
-        if view.get("manual") is False:
-            del view["manual"]
-        if view.get("adventure_id") and view.get("battle_id") == f'{view["adventure_id"]}-{view.get("battle_number")}':
-            del view["adventure_id"]
-        if view.get("reason") is None:
-            view.pop("reason", None)
     first = ("next", "decision_id", "decision_ready", "revision", "seat", "connected", "synced", "seat_claimed",
              "phase", "round", "stage", "animating", "settling", "status", "reason", "verification", "receipts",
              "submitted_count", "observed_count", "stopped_at", "not_attempted", "selection", "status_fields", "self", "actions",
@@ -585,11 +1114,16 @@ def compact_snapshot(snapshot, *, detailed_lobby: bool) -> dict:
 def compact_build(body, index=None):
     """Group only plain, interchangeable copies. Keep sealed/transformed instances and relic order."""
     index = index or {}
-    result = {k: v for k, v in body.items() if k != "starting_build"}
+    result = {k: v for k, v in body.items() if k not in ("starting_build", "run_id")}
     build = body.get("current_build")
     if build is None:
         return result
     current = build.copy()
+    if current.get("career"):
+        current["career"] = _without_instance(current["career"])
+    for key in ("relics", "unequipped"):
+        if key in current:
+            current[key] = [_without_instance(item) for item in current[key]]
     for key in ("deck", "reserve", "blessings"):
         if key not in current:
             continue
@@ -621,7 +1155,7 @@ def compact_history(body, index=None):
     """Summarize only visible records. Submission numbers are scoped to the publishing seat."""
     index = index or {}
     events = body["events"]
-    result = {k: v for k, v in body.items() if k != "events"}
+    result = {k: v for k, v in body.items() if k not in ("events", "run_id", "battle_id")}
     rounds = {}
     submitted = {}
     observed = set()
@@ -647,7 +1181,7 @@ def compact_history(body, index=None):
                 group["cards"][key] += 1
         else:
             group["burned"] = group.get("burned", 0) + 1
-    result.update(rounds=list(rounds.values()), important=important,
-                  unmatched=[e for key, e in submitted.items() if key not in observed])
+    result.update(rounds=list(rounds.values()), important=_events(important),
+                  unmatched=_events([e for key, e in submitted.items() if key not in observed]))
     result["names"] = {key: index[key]["name"] for group in rounds.values() for key in group["cards"] if key in index}
     return result

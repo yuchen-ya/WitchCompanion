@@ -228,6 +228,11 @@ def snapshot_ids(value):
 def cli_state_ids(state):
     """A public decision also has short 'id' fields. Unit IDs are targets, never definitions."""
     yield from snapshot_ids(state)
+    for face in state.get("faces", {}).values():
+        if isinstance(face, list):
+            yield face[0]
+        elif "id" in face:
+            yield face["id"]
     for field in ("actions", "inactive"):
         groups = state.get(field)
         if isinstance(groups, dict):
@@ -238,7 +243,7 @@ def cli_state_ids(state):
     for side in ("enemies", "allies"):
         for unit in state.get(side, []):
             for intent in unit.get("visible_intents", []):
-                if intent.get("id"):
+                if isinstance(intent, dict) and intent.get("id"):
                     yield intent["id"]
     statuses = state.get("statuses")
     if isinstance(statuses, dict):

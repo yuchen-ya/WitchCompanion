@@ -1,6 +1,6 @@
 {
   "next": "act",
-  "decision_id": "demo-b1-c7",
+  "decision_id": "d123456789012",
   "decision_ready": true,
   "revision": 42,
   "seat": "companion",
@@ -46,36 +46,17 @@
     "pending_cards": 0,
     "skills_count": 2
   },
+  "faces": {
+    "f1": ["card_1","法杖敲头","造成5点伤害。",1,1],
+    "f2": {"like":"f1","effect":"造成7点伤害。","cost":0},
+    "f3": ["enemycard_defence","魔力屏障","增加3护盾。"]
+  },
   "actions": {
-    "play_card": [
-      {
-        "ref": "c1",
-        "cost": 1,
-        "effect": "造成5点伤害。",
-        "name": "法杖敲头",
-        "targets": [
-          "m1"
-        ],
-        "slot": 1,
-        "id": "card_1"
-      },
-      {
-        "ref": "c2",
-        "cost": 0,
-        "effect": "造成7点伤害。",
-        "name": "法杖敲头",
-        "targets": [
-          "m1"
-        ],
-        "slot": 2,
-        "id": "card_1"
-      },
-      {
-        "ref": "c3",
-        "slot": 3,
-        "same_as": "c2"
-      }
-    ],
+    "play_card": {
+      "c1": {"f":"f1","targets":["m1"]},
+      "c2": {"f":"f2","targets":["m1"]},
+      "c3": {"same_as":"c2"}
+    },
     "use_skill": [
       {
         "ref": "s1",
@@ -109,13 +90,7 @@
       "statuses": [
         ["毒素", 2]
       ],
-      "visible_intents": [
-        {
-          "effect": "增加3护盾。",
-          "name": "魔力屏障",
-          "id": "enemycard_defence"
-        }
-      ],
+      "visible_intents": ["f3"],
       "name": "普拉提黏黏",
       "id": "m1"
     }
@@ -190,10 +165,7 @@
   "statuses": {
     "毒素": ["buff_toxin", "负面", 1]
   },
-  "example_only": true,
-  "seat_available": false,
-  "run_id": "demo",
-  "battle_id": "demo-b1",
+  "battle_number": 1,
   "in_battle": true,
   "mode": "Normal",
   "emotes": [
@@ -206,8 +178,6 @@
       "name": "挥手"
     }
   ],
-  "recent_emotes": [],
-  "missing": [],
   "definitions": {
     "career_14": {
       "name": "赛琳妮"

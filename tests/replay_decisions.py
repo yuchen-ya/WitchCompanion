@@ -4,6 +4,7 @@
 # ///
 """Replay the 0.6.0 Antigravity study. Feed a local .system_generated directory.
 
+Measures expanded snapshots before session deltas and face references.
 Reads archived client outputs, never executes recorded actions or reads files named
 by the transcript. Only step numbers, tool names and aggregate measurements leave
 the replay. Joined returns are counterfactuals, not observed client timings.
@@ -22,7 +23,7 @@ import tiktoken
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from companion_bridge import CompanionBridge, resolve_plan
-from companion_compact import action_refs, compact_build, compact_history, compact_snapshot
+from companion_compact import action_refs, compact_build, compact_history, compact_snapshot, decision_ref
 from companion_mcp import Step, tool_result
 import knowledge_mcp
 
@@ -208,8 +209,16 @@ def validate_receipts(body, view, request):
     assert view["status"] == body["status"]
     expected = body.get("receipts", [body] if "request_id" in body else [])
     for before, after in zip(expected, view["receipts"], strict=True):
-        for key in ("request_id", "status", "submission_seq", "observation_seq"):
+        for key in ("status", "submission_seq", "observation_seq"):
             assert before.get(key) == after.get(key)
+        verified = view.get("verification", {}).get("request_id") == before["request_id"]
+        if verified:
+            assert "request_id" not in after
+        elif (before["status"] == "unconfirmed" or "receipt_source" in before
+              or (view.get("snapshot_status") == "unavailable" and before.get("effect_status") != "observed")):
+            assert before["request_id"] == after["request_id"]
+        else:
+            assert "request_id" not in after
     if expected:
         steps = view["receipts"] + view.get("not_attempted", [])
         assert [item["ref"] for item in steps] == [item["ref"] for item in request["steps"]]
@@ -252,7 +261,7 @@ class RecordedBridge(CompanionBridge):
         elif self.later is not None:
             self.state = self.later
 
-    def _snapshot(self, *, detailed_lobby=False, **result):
+    def _snapshot(self, **result):
         assert not self.replies
         if self.later is not None:
             assert self.state is self.later
@@ -260,28 +269,39 @@ class RecordedBridge(CompanionBridge):
         data[self.seat] = {k: v for k, v in data[self.seat].items() if k != "current_build"}
         data.pop("timed_out", None)
         result.pop("followup_ms", None)  # Local replay clock is not a game measurement.
-        return compact_snapshot(data | result, detailed_lobby=detailed_lobby)
+        return compact_snapshot(data | result)
 
 
 async def replay(calls):
     states, views, requests = {}, {}, {}
     joined = {}
+    # Use a fixed 12-digit starting number so measurements are reproducible.
+    windows = {}
+
+    def public_window(data):
+        if not data.get("decision_id"):
+            return data
+        key = data["decision_id"]
+        number = windows.setdefault(key, 100000000000 + len(windows))
+        return data | {"decision_id": decision_ref(key, number)}
+
     for number, (name, args, body) in calls.items():
         if "phase" in body:
             previous = states[next(reversed(states))] if states else None
-            state = states[number] = restore(body)
+            state = states[number] = restore(public_window(body))
             if name in ("submit_action", "submit_cards"):
-                request = requests[number] = translate(previous, args)
+                request = translate(previous, public_window(args))
+                requests[number] = request | {"steps": [s["ref"] if len(s) == 1 else s for s in request["steps"]]}
                 bridge = RecordedBridge(previous, state)
                 views[number] = await bridge.act(**request, wait_ms=0)
                 validate_receipts(body, views[number], request)
                 if number in WAITS:
-                    later = restore(calls[WAITS[number]][2])
+                    later = restore(public_window(calls[WAITS[number]][2]))
                     joined[number] = await RecordedBridge(previous, state, later).act(**request)
                     validate_receipts(body, joined[number], request)
                     validate(later, joined[number])
             else:
-                views[number] = compact_snapshot(state, detailed_lobby=name == "get_state")
+                views[number] = compact_snapshot(state)
             validate(state, views[number])
         elif name == "get_build":
             views[number] = compact_build(body, INDEX)
