@@ -4,7 +4,7 @@
 
 ## 迁移客户端
 
-将游戏端和 MCP 一起更新，重启各席 stdio 服务并刷新工具列表。应看到 `act(decision_id, steps)`，0.10.0 的描述里包含「进食、分解、领奖」。只看到 `submit_action`、`submit_cards`，或领席返回 `restart_mcp_and_refresh_tools` 时，停止领席，重启旧进程。0.7.0 也提供 `act`，但无法通过新版的领席检查。0.8.x、0.9.0 和 0.10.0 共享领席标识，升级后仍需重启服务并使用新版提示词。
+将游戏端和 MCP 一起更新，重启各席 stdio 服务并刷新工具列表。应看到 `act(decision_id, steps)`，0.10.1 新增可选参数 `end_emote`。只看到 `submit_action`、`submit_cards`，或领席返回 `restart_mcp_and_refresh_tools` 时，停止领席，重启旧进程。0.7.0 也提供 `act`，但无法通过新版的领席检查。0.8.x、0.9.x 和 0.10.x 共享领席标识，升级后仍需重启服务并使用新版提示词。
 
 stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是无缩进 JSON，解析后与 `structuredContent` 相同，读取一份即可。
 
@@ -111,6 +111,10 @@ stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是
 <a id="social"></a>
 
 ## 社交与恢复查询
+
+按[示例快照](example-state.json)，可提交 `{"decision_id":"d123456789012","steps":["end_turn"],"end_emote":"加油"}`。同名表情可用 `"end_emote":{"instance_id":"-7"}`。该参数仅在实际提交末步 `end_turn` 成功时生效，连牌中断时不会触发。未传时沿用原有返回。
+
+结束回合的 `receipts` 行中，`end_emote=queued` 表示已排队，`skipped` 表示回合或按钮已不匹配。其他值沿用表情队列状态。游戏端按席位、战斗和回合再次校验。是否展示以 `recent_emotes` 为准，不重发，不另查快照。
 
 非战斗增量只带新增的对端消息及真人输入。领席后 `get_state()` 可恢复全部可见对话，包括本席已送达的发言。`messages` 保留每条消息的 `seq`、原文和顺序。若消息行有 `speaker`，用该键在同帧 `message_speakers` 查 `source`、`character_name` 和 `manual_input`。其他行直接带身份字段。
 

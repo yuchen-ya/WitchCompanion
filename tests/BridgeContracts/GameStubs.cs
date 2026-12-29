@@ -107,6 +107,7 @@ namespace WitchCompanion
         {
             NeedsRefresh = false;
             state["animating"] = Animating;
+            state["round"] = 2;
             player["hand_ready"] = true;
             player["pending_cards"] = 0;
             if (Selection != null) state["selection"] = Selection;

@@ -1,24 +1,14 @@
-# WitchCompanion 0.10.0 发布检查
+# WitchCompanion 0.10.1 发布检查
 
 [安装与排错](workshop-install.md) · [工坊正文](workshop-page.txt) · [更新日志](../CHANGELOG.md) · [实测记录](playtest.md) · [贡献指南](../CONTRIBUTING.md)
 
 **适用于 Windows Steam 版《魔女：终末旅途》普通模式，一名真人房主带 1～3 名本机 AI。** 需要 uv 和用户自备的外部 MCP 智能体。早期实测游戏 Build 为 `27595138`。多名真人与 AI 混房未验证。
 
-0.10.0 更新四维、整备、商店、等待和截图。更新后请[重新准备队友](workshop-install.md#upgrade)，重启各席 MCP 服务、刷新工具列表并重新复制提示词。0.9.0 客户端可沿用原有[响应解析](design.md#逐轮合并增量)。本机领席标识仍为 `act/2`，只看工具名称或领席结果无法确认服务已升级。
+0.10.1 更新队伍交谈提示词和结束回合表情。更新后请[重新准备队友](workshop-install.md#upgrade)，重启各席 MCP 服务、刷新工具列表并重新复制提示词。0.9.0 客户端可沿用原有[响应解析](design.md#逐轮合并增量)。本机领席标识仍为 `act/2`，只看工具名称或领席结果无法确认服务已升级。
 
-## 各版本验证范围
+## 发布文案
 
-| 版本 | 实测范围 | 结果 |
-| --- | --- | --- |
-| 0.10.0 | [真人房主与三席复盘](playtest.md#party-0100) · [离线对照](mcp-context-plan.md#shop-0100) | Build `27728236`。开发版三席从第 3 层续玩通关。复盘后 C# 契约、86 项 stdio、23 项本机 HTTP 与计划回归、3 项知识库检查通过。满槽购买和隐藏窗口截图待实机复测。 |
-| 0.9.0 | [隔离双席三战](playtest.md#pair-090) · [逐场统计](mcp-context-plan.md#session-090) | C# 契约、77 项 stdio、16 项本机 HTTP 与计划回归、3 项知识库检查通过。Build `27728236` 连续三战、领奖和回图通过。未用本版复测真人房主带三席或工坊下载。 |
-| 0.8.2 | [交易和回调](game-api.md) · [截图与传输](mcp-context-plan.md) | C# 契约、62 项 stdio、16 项本机 HTTP 与计划回归、3 项知识库检查通过。已用 JPEG 样本验证传输，尚未实机复测隐藏窗口、交易和领奖。 |
-| 0.8.1 | [金币奖励核对](game-api.md) | C# 契约、59 项 stdio、5 项本机 HTTP、11 项计划回归及 3 项知识库检查通过。覆盖新旧结算方式和余额上限，未在游戏中复测开箱。 |
-| 0.8.0 | [本机离线回放](mcp-context-plan.md#replay-080) | C# 契约、59 项 stdio、5 项本机 HTTP、11 项计划回归及 3 项知识库检查通过。7 个战斗返回核对了 54 个候选，未启动游戏。 |
-| 0.7.0 | [隔离双席](playtest.md#pair-070) · [离线回归](mcp-context-plan.md#离线回归) · [实战日志回放](mcp-context-plan.md#replay) | C# 契约、56 项 stdio、5 项本机 HTTP、7 项计划回归及 3 项知识库检查通过。16 个战斗返回逐项核对了 118 个候选。 |
-| 0.6.0 | [离线回归与 MCP 返回量对照](mcp-context-plan.md#离线测量) | C# 契约、52 项 stdio、5 项本机 HTTP 和 2 项知识库测试通过。模拟房主、队友各连续读取 10 次。未重跑实机整局。 |
-| 0.5.5 | [工坊订阅包与隔离双端](playtest.md#private-055) | 实际下载包跑通第 4 层战斗、领奖和回图。另在隔离场景验证复活中断、回执超时、快照缺失和鬼牌标记。未用本版重跑真人三席整局。 |
-| 0.5.3 → 0.5.4 | 真人开房，三名智能体各自选角、构筑、战斗和消费。升级后按原编号[续玩](playtest.md#steam-parity-054) | [第 13 层至魔王战](playtest.md#steam-clear-054)共 10 战全胜，47 组选牌均核对到入账实例。四席进入胜利结算。 |
+工坊改动说明、GitHub Release、首页和更新日志只写玩家可用的变化、限制、升级步骤和必要的接口迁移。复盘、回归进度和样本统计分别记录在实测与协议文档中。
 
 沿用现有公开的 [Steam 创意工坊条目（3864254483）](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483) 与 [GitHub 仓库（yuchen-ya/WitchCompanion）](https://github.com/yuchen-ya/WitchCompanion)。工坊附图和动图预览由条目单独管理。
 

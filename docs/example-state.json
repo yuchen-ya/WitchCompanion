@@ -176,6 +176,7 @@
   "in_battle": true,
   "mode": "Normal",
   "emotes": [
+    "加油",
     {
       "instance_id": "-7",
       "name": "挥手"

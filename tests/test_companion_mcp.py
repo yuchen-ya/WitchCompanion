@@ -1287,6 +1287,59 @@ class CompanionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "command.json").exists())
 
     @with_session
+    async def test_end_emote_queues_after_ack_before_next_round(self):
+        self.battle()
+        self.peer.update(actions=[dict(kind="end_turn")], emotes=[dict(instance_id="wave", name="挥手")])
+        self.sync()
+        await self.claim()
+        pending = asyncio.create_task(self.call("act", decision_id="d1", steps=["end_turn"], end_emote="挥手"))
+        command = await self.take()
+        self.assertEqual(command["kind"], "end_turn")
+        self.assertFalse((self.root / "command.send_emote.json").exists())
+        self.peer.update(decision_id=None, actions=[], stage="enemy")
+        self.sync()
+        self.write("ack", dict(request_id=command["request_id"], status="submitted"))
+        wave = await self.take("command.send_emote.json")
+        self.assertEqual((wave["instance_id"], wave["round"], wave["in_battle"]), ("wave", 2, True))
+        self.assertFalse(pending.done())
+        self.peer.update(round=3, stage="player", decision_id="d2", actions=[dict(kind="end_turn")])
+        self.sync()
+        result = await pending
+        self.assertEqual(result["receipts"][0]["end_emote"], "queued")
+        self.assertEqual(result["decision_id"], "d2")
+        self.assertFalse((self.root / "command.send_emote.json").exists())
+
+    @with_session
+    async def test_end_emote_never_delays_or_replays_a_stale_turn(self):
+        self.battle()
+        await self.claim()
+        for case in ("stale", "changed", "late", "duplicate", "by_id"):
+            with self.subTest(case=case):
+                buttons = [dict(instance_id="1", name="挥手"), dict(instance_id="2", name="挥手")]
+                self.peer.update(decision_id=case, actions=[dict(kind="end_turn")], emotes=buttons, round=2)
+                self.sync()
+                await self.call("get_state")
+                choice = "挥手" if case == "duplicate" else dict(instance_id="2")
+                pending = asyncio.create_task(self.call("act", decision_id=case, steps=["end_turn"],
+                                                        end_emote=choice, wait_ms=0))
+                command = await self.take()
+                if case == "changed":
+                    buttons[1]["name"] = "加油"
+                if case == "late":
+                    self.peer["round"] = 3
+                self.peer.update(actions=[], decision_id=None)
+                self.sync()
+                status = "stale" if case == "stale" else "submitted"
+                self.write("ack", dict(request_id=command["request_id"], status=status))
+                result = await pending
+                self.assertEqual(result["status"], status)
+                if case == "by_id":
+                    self.assertEqual((await self.take("command.send_emote.json"))["instance_id"], "2")
+                else:
+                    self.assertFalse((self.root / "command.send_emote.json").exists())
+                    self.assertEqual(result["receipts"][0].get("end_emote"), None if case == "stale" else "skipped")
+
+    @with_session
     async def test_emote_without_chat_or_consuming_battle_decision(self):
         self.battle()
         self.peer["emotes"] = [dict(instance_id="wave", name="挥手")]

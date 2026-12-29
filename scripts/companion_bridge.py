@@ -87,6 +87,13 @@ def available_emotes(buttons):
     return available
 
 
+def emote_id(buttons, *, name=None, instance_id=None):
+    if name is None:
+        return instance_id if instance_id in buttons else None
+    matches = [key for key, label in buttons.items() if label == name]
+    return matches[0] if len(matches) == 1 else None
+
+
 def visible_event(event, source, own_seat):
     if source != own_seat and "request_id" in event:
         event = {k: v for k, v in event.items() if k != "request_id"}
@@ -1068,7 +1075,18 @@ class CompanionBridge:
             await asyncio.sleep(0.02)
             self.refresh()
 
-    async def act(self, decision_id, steps, wait_ms=None):
+    async def _end_emote(self, start, choice):
+        # Bind to the button in the original decision, then recheck after the turn acknowledgement.
+        current = self.state
+        button = emote_id(start["emotes"], **choice)
+        if (button is None or not current.get("in_battle") or start.get("round") is None
+                or any(start.get(k) != current.get(k) for k in ("run_id", "battle_id", "round"))
+                or current["emotes"].get(button) != start["emotes"][button]):
+            return "skipped"
+        result = await self._request("send_emote", None, instance_id=button, round=start["round"])
+        return result["status"]
+
+    async def act(self, decision_id, steps, wait_ms=None, *, end_emote=None):
         receipts = []
 
         def failed(status, reason, **extra):
@@ -1137,6 +1155,8 @@ class CompanionBridge:
                     if receipt["status"] == "unconfirmed":
                         self.pending = prior, before, receipt
                     break
+                if kind == "end_turn" and end_emote is not None:
+                    receipt["end_emote"] = await self._end_emote(start, end_emote)
                 if i + 1 == len(plan):
                     break
                 if kind in PLAYS:
@@ -1185,14 +1205,10 @@ class CompanionBridge:
         elif not state["seat_claimed"]:
             return dict(status="rejected", reason="seat_not_claimed")
         elif kind == "send_emote":
-            if "name" in params:
-                name = params.pop("name")
-                matches = [key for key, label in state["emotes"].items() if label == name]
-                if len(matches) != 1:
-                    return dict(status="stale", reason="emote_unavailable")
-                params["instance_id"] = matches[0]
-            if params["instance_id"] not in state["emotes"]:
+            button = emote_id(state["emotes"], name=params.pop("name", None), instance_id=params.get("instance_id"))
+            if button is None:
                 return dict(status="stale", reason="emote_unavailable")
+            params["instance_id"] = button
         elif kind == "send_message":
             text = params["text"]
             if state["in_battle"] or not state["synced"]:

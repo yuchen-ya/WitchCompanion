@@ -8,7 +8,7 @@
 
 ### 本机传输方式（stdio 与 Streamable HTTP）
 
-从 0.8.0 起，MCP 服务调用 `claim_seat()` 时会在本机请求中写入 `mcp_protocol="act/2"`。调用方无需传参。旧进程即使看到新脚本也可能继续运行旧代码。游戏端在分配空席前检查标识，不匹配就拒绝领席，返回 `restart_mcp_and_refresh_tools`，大厅对应行提示重启服务并刷新工具列表。新服务成功领席后提示消失。0.9.0 和 0.10.0 沿用这个领席标识。更新时，即使能领席也要重启服务，才能使用新版响应格式。席位归属、授权和租约独立校验。
+从 0.8.0 起，MCP 服务调用 `claim_seat()` 时会在本机请求中写入 `mcp_protocol="act/2"`。调用方无需传参。旧进程即使看到新脚本也可能继续运行旧代码。游戏端在分配空席前检查标识，不匹配就拒绝领席，返回 `restart_mcp_and_refresh_tools`，大厅对应行提示重启服务并刷新工具列表。新服务成功领席后提示消失。0.9.x 和 0.10.x 沿用这个领席标识。更新时，即使能领席也要重启服务，才能使用新版响应格式。席位归属、授权和租约独立校验。
 
 - **stdio MCP（默认）**　单席和全队启动提示词的末行附带所选档案的 `mcpServers` 配置。外部客户端按席启动 `scripts/companion_mcp.py`。已配置服务的玩家可在「手动配置」中选择「仅复制提示词」。
 - **本机回环 HTTP MCP（`--local-http <slot_session>`）**　在 Steam 房主大厅「管理队友 → 手动配置」点击「复制 MCP 地址」时，由 `McpLink` 按需拉起 `companion_mcp.py --session <aiN> --local-http <32位会话ID>`，仅绑定 `127.0.0.1` 随机端口与 32 字节随机令牌路径，不接受代理头与 WebSocket。该端点单席互斥（`max_sessions=1`），无状态请求空闲 90 秒后自动释放控制权。房主移除席位、关闭 stdin 管道或退出游戏时自动终止。地址不会写入提示词或宿主日志。
@@ -84,7 +84,7 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 3. 只有 `next=act` 才提交 `act(decision_id, steps)`。可在同一列表混用 `ref` 字符串和步骤对象。需要 `target`、`price` 或 `instance_ids` 时用对象。有目标列表时必传其中一个 `target`，有 `price` 时必传原报价，包括 0。选牌与重排传本窗的 `instance_ids` 短号。
 4. 按[增量规则](#逐轮合并增量)更新快照。`status` 描述上次请求，`next` 表示新局面可做什么。退出时用 `release_seat()` 交还控制。
 
-常规游玩直接调用工具，只传必要参数并沿用默认值。需要真人处理、停止或收到用户提问时再简报。
+游戏外只在需真人处理、停止或收到用户提问时简报。游戏内鼓励主动接话，非战斗时可以聊选角、搭配和换牌。
 
 遇到 `snapshot_status=unavailable`，本次暂时读不到快照，控制权归属未知。暂停写操作，等状态恢复后先核对上次动作，不要重新领席或重发请求。
 
@@ -131,7 +131,8 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 ```json
 {
   "decision_id": "d123456789012",
-  "steps": ["end_turn"]
+  "steps": ["end_turn"],
+  "end_emote": "加油"
 }
 ```
 
@@ -226,6 +227,8 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 - **会话记忆**　让同一个模型会话跨回合、跨界面持续连接，保留讨论和决策背景。MCP 重连可通过 `get_build()` 重新读取本席构筑，也可读取已有的非战斗聊天和本局战斗记录。游戏读档时，只有存档名、创建时间和职业实例都匹配才复用已记录的初始牌组，无法核实时返回未知。房主在隔离会话目录的 `journal.json` 记录已送达的讨论和已完成的战斗数。相同存档续玩时，`resumed_battles` 表示本次恢复了多少场，后续战斗继续编号。恢复时不显示旧消息通知，也不恢复草稿、角色控制权或未送达的操作。
 
 ## 聊天、接管与恢复
+
+0.10.1 起，末步为 `end_turn` 时可以在 `act` 顶层附 `end_emote`，用本帧唯一名称或重名项的 `{"instance_id":"-7"}`。本席收到结束回合的成功回执后，在等待下一次决策之前排队发送一次。若跳过或中断末步、未确认结束、切换回合或按钮失效，均不补发。表情不占用步骤，不影响行动回执或默认等待。
 
 从 v0.5.1 起，`send_message` 与 `send_emote` 各有独立的单条收件箱。写入成功立即返回 `queued`，不占用 `decision_id`，也不等待房主回执。若同类请求尚未取走，返回 `rejected` 和 `send_message_pending` 或 `send_emote_pending`，保留先前的请求。准备、出牌、购物和交还席位仍使用原来的指令与回执通道。
 

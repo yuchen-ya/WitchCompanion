@@ -439,6 +439,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             cmd.Properties().Any(p => p.Name is not ("request_id" or "client_id" or "kind" or "run_id" or
                 "expires_ms" or "decision_id" or "instance_id" or "instance_ids" or "price" or "target_id" or "text")
                 && !(p.Name == "mcp_protocol" && (string?)cmd["kind"] == "claim_seat")
+                && !(sideKind == "send_emote" && p.Name == "round")
                 && !(sideKind != null && p.Name is "in_battle" or "battle_number")))
             return Receipt(id, "rejected");
 
@@ -500,6 +501,8 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         }
         if (kind == "send_emote")
         {
+            if (cmd["round"] is { } round && (!inBattle || round.Type != JTokenType.Integer ||
+                !JToken.DeepEquals(round, state["round"]))) return Receipt(id, "stale");
             if (cmd["instance_id"]?.Type != JTokenType.String)
                 return Receipt(id, "rejected");
             string emote = (string)cmd["instance_id"]!;

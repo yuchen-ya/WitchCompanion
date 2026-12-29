@@ -31,7 +31,9 @@ internal sealed class McpLink : IDisposable
     private const string Play = """
         从 get_state 开始，按本席 MCP 指令持续游玩。自主选角配包，确认后准备。续档按需查构筑与历史，按实战调整。
         奖励满位先看候选再腾位，回原组核对后领取。领完及时离开，见 map_ready 就准备。
-        有 base 按 MCP 规则合并增量，基线丢失用 get_state 恢复，勿重发。平时只调用工具，需人处理、停止或用户提问时简报。
+        允许本席主动在游戏内聊天、发表情。非战斗用 send_message 跟玩家打招呼、聊选角和配合、商量换牌，看到提问及时接话。像队友一样自然简短，别刷屏或耽误准备。
+        战斗禁文字。结束回合时多用 act 的 end_emote，按战况选一个表情回应队友。别重复补发。
+        有 base 按 MCP 规则合并增量，基线丢失用 get_state 恢复，勿重发。仅在游戏外省略进度，需人处理、停止或用户提问时简报。
         缺少 act 或返回 restart_mcp_and_refresh_tools 时，停止并提示重启本席 MCP、刷新工具列表。
         """;
 

@@ -517,9 +517,9 @@ class PlanTest(unittest.IsolatedAsyncioTestCase):
             ("animating", "turn_not_settled"),
         ]:
             with self.subTest(case=case), patch("companion_bridge.NEXT_CARD_SECONDS", 0):
-                self.show(case, [card, end], animating=False)
+                self.show(case, [card, end], animating=False, emotes=[dict(instance_id="wave", name="挥手")])
                 self.bridge.view()
-                pending = asyncio.create_task(self.bridge.act(case, steps))
+                pending = asyncio.create_task(self.bridge.act(case, steps, end_emote={"name": "挥手"}))
                 command = await self.take("play_card", case)
                 if case != "unobserved":
                     self.observe(command)
@@ -543,6 +543,7 @@ class PlanTest(unittest.IsolatedAsyncioTestCase):
                                      ("submitted", "unknown", "e0"))
                     self.assertNotIn("request_id", receipt)
                 self.assertEqual([r["ref"] for r in result["not_attempted"]], ["end_turn"])
+                self.assertFalse((self.root / "command.send_emote.json").exists())
                 if case == "animating":
                     self.assertEqual((result["next"], result["settling"]), ("wait", True))
                 self.assertFalse(self.bridge.command.exists())

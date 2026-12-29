@@ -107,6 +107,9 @@ static void CopyMcpSetup(DirectoryInfo directory)
             startup.EndsWith(Environment.NewLine + config, StringComparison.Ordinal),
             "Single-seat startup must assign the agent directly and include its importable stdio config");
         string play = McpLink.PlayPrompt(number);
+        foreach (string instructions in new[] { startup, play, prompt })
+            Require(instructions.Contains("send_message") && instructions.Contains("end_emote") &&
+                instructions.Contains("战斗禁文字"), "A teammate missed the chat and turn-end emote instructions");
         Require(play.Contains($"ai{number}") && play.Contains("get_state") && !play.Contains("mcpServers"),
             "A manually connected agent needs its own play instructions without server configuration");
         var single = JObject.Parse(config)["mcpServers"]!;
@@ -492,6 +495,13 @@ static void RunTests(SessionFiles files, string root)
     Frame();
     emote["client_id"] = "agent";
     emote["request_id"] = Guid.NewGuid().ToString("N");
+    emote["round"] = 1;
+    files.Publish("command.send_emote", emote);
+    Frame();
+    Frame();
+    Require(!State()["recent_emotes"]!.Any(), "A late turn-end emote leaked into a different round");
+    emote["request_id"] = Guid.NewGuid().ToString("N");
+    emote["round"] = State()["round"];
     var beforeEmote = State()["decision_id"];
     files.Publish("command.send_emote", emote);
     Frame();
@@ -623,6 +633,7 @@ static void RunTests(SessionFiles files, string root)
     files.Publish("command.send_message", nextGreeting);
     emote["request_id"] = Guid.NewGuid().ToString("N");
     emote["in_battle"] = false;
+    emote.Remove("round");
     files.Publish("command.send_emote", emote);
     Adventure.Price++;
     Send(buy, "stale", 0.016f);

@@ -32,7 +32,7 @@
 
 如果选择[从源码安装](#使用自己的存档)，请勿同时启用工坊版。
 
-**[0.10.0 更新](CHANGELOG.md)**　队友能看到自己的魔力、精神、感知和幸运，连续吃食物、分解卡牌、领取固定奖励。商店遗物满槽时，可先卖再买，也能决定是否把新遗物放进备用区。
+**[0.10.1 更新](CHANGELOG.md)**　新版提示词鼓励 AI 在大厅主动打招呼、回答问题、商量换牌。战斗中，队友可以在结束回合时发一个符合战况的角色表情。
 
 **升级方法**　先保存退出并备份。Steam 更新后，在房主大厅点「只准备，稍后手动添加」，按原档案编号[重新连接队友](docs/workshop-install.md#upgrade)。重启每席 MCP、刷新工具列表，再复制新版提示词。
 
@@ -68,22 +68,9 @@
 
 整局进度保存在房主的原版存档里。工坊版 AI 的局外档案在 `%LOCALAPPDATA%\WitchCompanion\build\native\clients\ai1\SaveData`，另两席对应 `ai2` 和 `ai3`。详见[保存、退出与续档](docs/workshop-install.md#resume)。
 
-## 支持范围与实测
+## 支持范围
 
-当前支持 **1 名 Steam 真人房主 + 1～3 名本机 AI**。多名真人好友与 AI 混房、与其他玩法 Mod 混用仍待验证。AI 副本不继承你的存档和其他 Mod。原生联机的离线 AI 档默认解锁原版允许的局外内容，遵守 DLC 限制，不改变房主解锁进度或额外发放局内资源。
-
-| Windows · Steam 版 | 已验证的场景 |
-| --- | --- |
-| [0.10.0 三席续档与复盘](docs/playtest.md#party-0100) | 真人带三席从第 3 层续玩至第 32 层通关。复盘后修正的商店弹窗与隐藏窗口截图已做离线检查，仍需实机复测。见[调用次数与返回量](docs/mcp-context-plan.md#shop-0100)。 |
-| [0.9.0 连续三战](docs/playtest.md#pair-090) | 隔离双席领席后 156 次行动和等待都返回增量。60 次战斗返回正文中位数 325 token，峰值 808。见[逐场数据与计数口径](docs/mcp-context-plan.md#session-090)。 |
-| [0.8.2 交易、领奖与截图](docs/game-api.md) | 该版离线验证新旧报价、商店监听清理、截图权限和 JPEG 传输，未实机复测领奖及隐藏窗口成像。 |
-| [0.8.1 金币奖励](docs/game-api.md) | 已离线核对游戏 Build `27728236` 与 `27595138` 的金币结算和余额上限。尚未在游戏中复测开箱。 |
-| [0.8.0 离线回放](docs/mcp-context-plan.md#replay-080) | 7 个曾被客户端保存到文件的战斗返回降至每帧 6,197～6,894 字节，核对了 54 个候选。未实测新版整局耗时。 |
-| [0.7.0 隔离双席](docs/playtest.md#pair-070) | 验证了续档、战斗、奖励、交易和整备。首轮到第 24 层战败，第二轮同层提前结束，未验证通关。 |
-| [0.7.0 日志回放](docs/mcp-context-plan.md#replay) | 核对 16 个战斗返回中的 118 个候选。仅更换格式时，正文合计从 58,956 降至 35,747 token。实际费用还取决于模型和调用次数。 |
-| [0.6.0 离线回归](docs/mcp-context-plan.md#离线测量) | C# 契约、stdio、本机 HTTP 和知识库测试通过。房主与队友席使用模拟快照，未复测实机整局。 |
-| [0.5.5 私有工坊订阅版](docs/playtest.md#private-055) | 隔离双席由测试程序控制。第 4 层续档、战斗、领奖和回图通过，57 次出牌均有对应生效记录。此版未复测真人房主带三席通关。 |
-| [0.5.4 真人房主与三名 AI](docs/playtest.md#steam-clear-054) | 从第 13 层继续，10 战全胜，击败第 32 层魔王，四席完成胜利结算并返回大厅。 |
+当前支持 **1 名 Steam 真人房主 + 1～3 名本机 AI**。多名真人和 AI 混房或混用其他玩法 Mod 时，无法保证兼容性。AI 副本不继承你的存档和其他 Mod。原生联机的离线 AI 档默认解锁原版允许的局外内容，遵守 DLC 限制，不改变房主解锁进度或额外发放局内资源。
 
 <a id="使用自己的存档"></a>
 
@@ -121,9 +108,9 @@ uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/ses
 
 [游戏端](src/Entry/NativeRoom.cs)通过本机回环把各副本接入房间。[MCP 服务](scripts/companion_mcp.py)通过各席独立的会话目录读写快照、操作请求和回执。智能体先用 `get_state` 读取状态、用 `claim_seat` 领取席位，并可按需调用 `get_build`、`get_piles`、`get_teammates` 和 `get_history` 获取完整构筑、本席牌堆、公开队友面板与历史记录。服务内置只读知识库查询。
 
-**自定义 MCP 客户端**　0.10.0 沿用 0.9.0 的 `act(decision_id, steps)` 和增量合并规则。每席独立保存上一帧和面号。有 `base` 时按[合并规则](docs/design.md#逐轮合并增量)更新，无 `base` 时整份替换。基线丢失或版本不符时用 `get_state()` 恢复，先核对上次操作，避免重复执行。
+**自定义 MCP 客户端**　0.10.1 沿用原有增量合并规则。`act` 新增可选参数 [`end_emote`](docs/design.md#聊天接管与恢复)。每席独立保存上一帧和面号。有 `base` 时按[合并规则](docs/design.md#逐轮合并增量)更新，无 `base` 时整份替换。基线丢失或版本不符时用 `get_state()` 恢复，先核对上次操作，避免重复执行。
 
 - [交互协议与 MCP 工具](docs/design.md) · [MCP 快照字段与测量](docs/mcp-context-plan.md) · [原版接口](docs/game-api.md) · [游戏知识库](docs/knowledge.md) · [战斗规则](docs/rules.md)
-- [项目目标](docs/goals.md) · [实测记录](docs/playtest.md) · [构建、测试与问题反馈](CONTRIBUTING.md) · [工坊打包与发布检查](docs/release.md)
+- [项目目标](docs/goals.md) · [构建、测试与问题反馈](CONTRIBUTING.md) · [工坊打包与发布检查](docs/release.md)
 
 项目源码采用 [MIT 许可证](LICENSE)。工坊包附带的 `Mono.Cecil.dll` 也采用 [MIT 许可证](scripts/Mono.Cecil.LICENSE.txt)。游戏程序集和数据表由玩家本机的 Steam 安装提供。

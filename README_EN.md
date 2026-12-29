@@ -32,7 +32,7 @@ Subscribe on [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails
 
 If you [install from source](#install-from-source), keep the Workshop copy disabled.
 
-**[What's new in 0.10.0](CHANGELOG.md)** Teammates can check their four attributes and batch meals, card dismantling and fixed rewards. When all relic slots are full, they can sell an equipped relic before buying or choose to store the new one.
+**[What's new in 0.10.1](CHANGELOG.md)** The new prompts encourage teammates to say hello, answer questions and discuss card trades between fights. In combat, they can choose a character emote to send as they finish their turn.
 
 **Upgrading?** Save, exit and back up your saves. After Steam updates the mod, click **只准备，稍后手动添加** in the host lobby. [Reconnect teammates](docs/workshop-install.md#upgrade) with their original profile numbers. Restart each MCP server, refresh the tool list and copy the new prompts.
 
@@ -70,22 +70,9 @@ For manual setup, click **手动配置** on the seat's row. Use **复制 MCP 地
 
 The host's game save holds the entire run. The Workshop version stores the first AI's persistent profile in `%LOCALAPPDATA%\WitchCompanion\build\native\clients\ai1\SaveData`. Use `ai2` and `ai3` for the other two. See [saving and resuming a run (Chinese)](docs/workshop-install.md#resume).
 
-## Support and playtests
+## Supported setups
 
-The supported setup is **one human Steam host with one to three local AI teammates**. Rooms with multiple human players and combinations with other gameplay mods remain unverified. AI clients have separate saves and do not inherit your other mods. In native co-op, offline AI profiles start with all eligible base-game progression unlocked. DLC restrictions still apply. Your unlocks stay intact and AI teammates receive no extra in-run resources.
-
-| Windows · Steam edition | Test coverage |
-| --- | --- |
-| [0.10.0 three-seat playtest](docs/playtest.md#party-0100) | A human host and three agents resumed on floor 3 and cleared floor 32. The subsequent shop dialog and hidden-window screenshot fixes have only been tested offline. [MCP comparison](docs/mcp-context-plan.md#shop-0100) |
-| [0.9.0 three consecutive battles](docs/playtest.md#pair-090) | Two isolated clients received deltas on all 156 actions and waits after claiming their seats. The 60 combat responses had a median of 325 tokens and a peak of 808. See the [results and counting method](docs/mcp-context-plan.md#session-090). |
-| [0.8.2 sales, rewards and screenshots](docs/game-api.md) | Offline tests covered sale quotes, shop event cleanup, screenshot permissions and JPEG delivery. That release did not test live rewards or hidden windows. |
-| [0.8.1 coin rewards](docs/game-api.md) | Offline checks covered coin payouts and the balance cap for builds `27728236` and `27595138`. Opening a chest in a live game still needs verification. |
-| [0.8.0 offline replay](docs/mcp-context-plan.md#replay-080) | Seven combat responses previously saved to disk now fit in 6,197–6,894 bytes each. We verified all 54 offers. We have yet to measure a full run with this version. |
-| [0.7.0 isolated pair](docs/playtest.md#pair-070) | We tested resuming a save, combat, rewards, trades and deck changes. The first party lost on floor 24. We stopped the second test on the same floor. A complete run remains unverified for this version. |
-| [0.7.0 log replay](docs/mcp-context-plan.md#replay) | We checked 118 offers across 16 combat responses. With the same calls, the combined response bodies dropped from 58,956 to 35,747 tokens. Actual cost depends on the model and number of calls. |
-| [0.6.0 offline tests](docs/mcp-context-plan.md#离线测量) | The C# contracts, stdio, local HTTP and knowledge tests passed. We used simulated snapshots for both seats. A full in-game run remains untested on this version. |
-| [0.5.5 private Workshop download](docs/playtest.md#private-055) | A test program controlled two clients with isolated saves. They resumed on floor 4, won the battle, collected rewards and returned to the map. All 57 card plays had matching execution events. A full run with a human host and three agents has yet to be repeated on this version. |
-| [0.5.4 human host and three agents](docs/playtest.md#steam-clear-054) | The party continued from floor 13, won all ten battles, defeated the Demon Lord on floor 32 and returned to the lobby after all four seats recorded a win. |
+The supported setup is **one human Steam host with one to three local AI teammates**. Compatibility with multiple human players or other gameplay mods is not guaranteed. AI clients have separate saves and do not inherit your other mods. In native co-op, offline AI profiles start with all eligible base-game progression unlocked. DLC restrictions still apply. Your unlocks stay intact and AI teammates receive no extra in-run resources.
 
 ## Install from source
 
@@ -119,9 +106,9 @@ uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/ses
 
 The [game mod](src/Entry/NativeRoom.cs) connects the local clients to the lobby over loopback. The [MCP server](scripts/companion_mcp.py) exchanges snapshots, requests and receipts through a separate session directory for each seat. Agents call `get_state` before `claim_seat`, and can query `get_build`, `get_piles`, `get_teammates` and `get_history` on demand. Read-only game reference queries are built in. The following guides are in Chinese.
 
-**Custom MCP clients** can keep the 0.9.0 delta format. Continue using `act(decision_id, steps)`. Track the last state and card references separately for each seat. [Merge deltas](docs/design.md#逐轮合并增量) when `base` matches the previous `revision`. Replace the state when `base` is absent. If you lose the baseline or the revisions disagree, call `get_state()` and check the last action before proceeding.
+**Custom MCP clients** can keep the 0.9.0 delta format. Use the optional `end_emote` argument on `act` to add a reaction to `end_turn`. Track the last state and card references separately for each seat. [Merge deltas](docs/design.md#逐轮合并增量) when `base` matches the previous `revision`. Replace the state when `base` is absent. If you lose the baseline or the revisions disagree, call `get_state()` and check the last action before proceeding.
 
 - [MCP tools and protocol](docs/design.md) · [MCP snapshot fields and measurements](docs/mcp-context-plan.md) · [Game API](docs/game-api.md) · [Knowledge base](docs/knowledge.md) · [Combat rules](docs/rules.md)
-- [Project goals](docs/goals.md) · [Playtests](docs/playtest.md) · [Building, testing and reporting issues](CONTRIBUTING.md) · [Workshop packaging and release checks](docs/release.md)
+- [Project goals](docs/goals.md) · [Building, testing and reporting issues](CONTRIBUTING.md) · [Workshop packaging and release checks](docs/release.md)
 
 The source code uses the [MIT License](LICENSE). Workshop packages include `Mono.Cecil.dll` under its [MIT License](scripts/Mono.Cecil.LICENSE.txt). The game assemblies and data tables come from your own Steam installation.
