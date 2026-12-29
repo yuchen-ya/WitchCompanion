@@ -34,7 +34,7 @@ internal sealed partial class Battle
     private ((DataConfig relic, int count)[] protocols, int power, int hp)? attempt;
     private DeckUI? deckSelection;
     private readonly BattleDeckSelection deckRequest = new();
-    private int deckOpenedFrame;
+    internal int DeckOpenedFrame { get; private set; }
     private List<IDataConfig>? deckPicks;
     private int deckCount;
 
@@ -146,6 +146,8 @@ internal sealed partial class Battle
             }, this);
         });
         config.AddMethodHookBefore(typeof(FightUI), nameof(FightUI.onChangeTurnBtn), _ => ending = true);
+        // The turn coroutine can open a forced choice well after the button receipt.
+        config.AddMethodHookAfter(typeof(FightUI), nameof(FightUI.SelectInit), _ => refreshRequested = true);
         config.AddMethodHookBefore(typeof(StatusManager), nameof(StatusManager.Resurrection), context =>
         {
             var status = (StatusManager)context.Target;
@@ -157,7 +159,7 @@ internal sealed partial class Battle
         {
             deckRequest.Clear();
             deckSelection = (DeckUI)context.Target;
-            deckOpenedFrame = Time.frameCount;
+            DeckOpenedFrame = Time.frameCount;
             deckCount = (int)context.Arguments[0];
             // The native callback appends in click order. It is not the source pile.
             deckPicks = (List<IDataConfig>)context.Arguments[1];
@@ -205,7 +207,7 @@ internal sealed partial class Battle
         config.AddMethodHookAfter(typeof(FightManager), nameof(FightManager.CmdAnnounceDone), context =>
         {
             if (FightPlayer.Instance != null && (string)context.Arguments[0] == FightPlayer.Instance.InstanceId)
-                ended = true;
+                ended = refreshRequested = true;
         });
         InstallDamageHooks(config);
     }

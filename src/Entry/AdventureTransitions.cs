@@ -4,6 +4,35 @@ using Newtonsoft.Json.Linq;
 
 namespace WitchCompanion;
 
+// The button can return without requesting a map, or the last player can
+// receive confirmation during the click. A curtain is not a confirmation.
+internal sealed class MapReadiness
+{
+    private object? pendingMap;
+    private bool sent;
+
+    internal bool Waiting => pendingMap != null;
+
+    internal string Submit(object map, Action click)
+    {
+        pendingMap = map;
+        sent = false;
+        click();
+        if (sent) return "submitted";
+        pendingMap = null;
+        return "stale";
+    }
+
+    internal void Requested() => sent = true;
+
+    internal void Confirm(object map)
+    {
+        if (ReferenceEquals(map, pendingMap)) pendingMap = null;
+    }
+
+    internal void Clear() => pendingMap = null;
+}
+
 internal sealed class AdventureTransitions
 {
     private bool eventSubmitted;

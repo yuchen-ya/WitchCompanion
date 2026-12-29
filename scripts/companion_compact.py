@@ -9,6 +9,7 @@ import knowledge
 DISPLAY_TAG = re.compile(r"</?(?:color|size)(?:=[^<>]+)?>", re.IGNORECASE)
 UNEQUIP_NOTICE = "卸到个人备用区，重新装备需在营地操作"
 CHAOS_RELIC = "relic_63"
+PRIVATE_STOCK = {"take_private_card": ("cards", "卡牌"), "take_private_relic": ("relics", "遗物")}
 
 # Receipts describe this call only. Never carry a success, error or raw diagnostic forward.
 TRANSIENT = frozenset((
@@ -225,8 +226,9 @@ class SessionView:
                 if group in actions:
                     actions[group] = self._deck_rows(group, actions[group], additions)
             cards = actions.get("play_card", [])
-            if any("f" in row for row in cards) and all(
-                    "slot" in row and row["ref"] == f"c{row['slot']}" for row in cards):
+            # Shifting an unchanged hand can leave only prev/same_as rows.
+            # Keep the same ref lookup as on the full frame when slots permit it.
+            if cards and all("slot" in row and row["ref"] == f"c{row['slot']}" for row in cards):
                 actions["play_card"] = {
                     row["ref"]: row["f"] if row.keys() == {"ref", "slot", "f"}
                     else {k: v for k, v in row.items() if k not in ("ref", "slot")}
@@ -523,6 +525,16 @@ def action_refs(actions):
     return dict(pair for pair in unique.values() if pair)
 
 
+def is_private_stock(action):
+    return action["kind"] in PRIVATE_STOCK and action.get("instance_id") == "stock"
+
+
+def summarize_private_stock(action):
+    if not is_private_stock(action):
+        return action
+    return {k: v for k, v in action.items() if k != "targets"} | {"stock_count": len(action["targets"])}
+
+
 def choice_refs(offer):
     """Only the ordered choices in this decision can be submitted."""
     return {f"i{i}": instance for i, instance in enumerate(offer["instance_ids"], 1)}
@@ -665,7 +677,7 @@ def _actions(view, refs, definitions):
         if len(action) == 1:
             groups.setdefault("other", []).append(ref)
             continue
-        row = {k: v for k, v in action.items() if k != "kind"}
+        row = {k: v for k, v in summarize_private_stock(action).items() if k != "kind"}
         source = source_for.get(kind)
         instance = action.get("instance_id")
         match = indexed.get(source, {}).get(instance)
@@ -768,8 +780,14 @@ def _share_faces(offers, *, previous=None):
         for row in previous:
             if "same_as" not in row:
                 seen[row.get("id", row.get("text"))].append((row["ref"], face(row)))
+    borrowed = {}
     for index, row in enumerate(offers):
-        if "same_as" in row or (previous is None and ("slot" not in row or "id" not in row)):
+        if "same_as" in row:
+            # Point copies directly at the previous face, never through another reference.
+            if row["same_as"] in borrowed:
+                offers[index] = dict(ref=row["ref"], slot=row["slot"], prev=borrowed[row["same_as"]])
+            continue
+        if previous is None and ("slot" not in row or "id" not in row):
             continue
         fields = face(row)
         copies = seen[row.get("id", row.get("text"))]
@@ -778,6 +796,8 @@ def _share_faces(offers, *, previous=None):
                 short = {k: row[k] for k in ("ref", "slot") if k in row}
                 short["prev" if previous is not None else "same_as"] = ref
                 offers[index] = short
+                if previous is not None:
+                    borrowed[row["ref"]] = ref
                 break
         else:
             if previous is None:
@@ -926,6 +946,13 @@ def _hints(view):
             hints.append("基础包计入 pack_min。先开再关，逐步核对本源联动与已选包，配置确认后按 ready 候选准备。")
     if "overclock" in kinds:
         hints.append("超频不出牌，可能致死。每件协议加 1 魔能，基础自伤为各自次数加一的平方之和。核对生命与魔能，勿自动重试。")
+    if "play_card" in kinds and view["decision_ready"] and any(
+            a["kind"] == "play_card" and a.get("definition_id") == "Crowdfundingcard_67" for a in actions):
+        hints.append("悲悯卡面可能沿用旧预览。出牌时按所选目标重算，基础伤害 D=目标当前生命//2，基础自伤=自身生命上限×D//max(1,目标生命上限)。")
+    if view.get("in_battle") and any(
+            buff["definition_id"] == "SpecialBuff_HJE_AbsoluteShield"
+            for enemy in view.get("enemies", []) for buff in enemy.get("statuses") or []):
+        hints.append("结构防护最后一层复活时会移除限伤，本回合仍可能受伤。")
     if kinds & {"play_card", "use_skill"} and any(
             buff["definition_id"] == "buff_chaos" for buff in view[view["seat"]].get("statuses") or []):
         hints.append("混乱下首步按现费，后续只排基础零费牌（base_zero=true）和可用技能。现费为 0 不保证基础零费，仍逐步核对。")
@@ -968,8 +995,12 @@ def _hints(view):
         hints.append("共享仓库先沟通，核对剩余次数，勿取队友预留物品。")
     if phase == "relics":
         hints.append("私人仓库取物消耗机会，满槽先卸后装，按触发顺序排列遗物。")
+        if any(map(is_private_stock, actions)):
+            hints.append("用 lookup_game(private_storage=true) 查本页可取物品，把选中的 id 填入对应库存动作的 target。")
+        if "withdraw_private_money" in kinds:
+            hints.append("一次取款用完剩余次数或达到金币上限，核对实际到账。")
     if phase == "rest":
-        hints.append("可按序连吃不同食物，逐步核对复活、回血和上限收益。离开前检查私人仓库和装备。")
+        hints.append("可按序连吃不同食物，核对复活、回血和上限收益。离开前用 open_relics 检查私库的牌、遗物和取款机会。")
     if "enchantment" in view or any(action.get("preview_only") for action in actions):
         hints.append("铭刻预览只打开选牌，选后核对同一实例的 seal 和实付。")
     return hints

@@ -36,6 +36,7 @@ internal sealed partial class Adventure
     private readonly JArray cardGroups = new();
     private GameExitUI? settlement;
     private readonly AdventureTransitions transitions = new();
+    internal MapReadiness MapReady { get; } = new();
     private static readonly FieldInfo Evaluated = typeof(GameExitUI).GetField("hasEvaluated", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo Closed = typeof(GameExitUI).GetField("hasClosed", BindingFlags.NonPublic | BindingFlags.Instance)!;
     private static readonly FieldInfo ChoiceData = typeof(CardChoiceItem).GetField("dataConfig", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -50,13 +51,16 @@ internal sealed partial class Adventure
 
     private static string RelicDestination => RoleTable.Instance.relicList.Count >= RelicSlots ? "unequipped" : "relics";
 
-    internal void Install(ModConfig config)
+    internal void Install(ModConfig config, bool nativeAi)
     {
+        usePrivateStock = nativeAi;
         // The last client can receive RpcTryChange during the same call.
         config.AddMethodHookBefore(typeof(EventUI), nameof(EventUI.TryChangeMap), _ => transitions.SubmitEvent());
         // BattleRewardsUI.Entry calls TryChange before closing its window.
         config.AddMethodHookBefore(typeof(MapManager), nameof(MapManager.TryChange), _ =>
             transitions.TryChange(Open<BattleRewardsUI>() != null));
+        config.AddMethodHookAfter(typeof(MapManager), nameof(MapManager.RequestNextMap), _ => MapReady.Requested());
+        config.AddMethodHookAfter(typeof(MapSelectUI), "ConfirmNextMap", context => MapReady.Confirm(context.Target));
         config.AddMethodHookBefore(typeof(CurtainTurnUI), nameof(CurtainTurnUI.Play), _ => ClearWait());
         config.AddMethodHookBefore(typeof(ShopUI), nameof(ShopUI.OnDestroy), context =>
             TradeRules.DetachClosingShop(RoleTable.Instance, (ShopUI)context.Target));
@@ -439,7 +443,9 @@ internal sealed partial class Adventure
         }
         else if (manager.Level < 25 && (manager.mapList.Length != 6 || manager.mapList.Any(id => id == null) ||
                  manager.mapData.Length != 6 || manager.mapData.Any(id => id == null))) return;
-        ButtonAt(map.transform, "Next", "map_ready", accepted: () => map == null || (bool)MapClosing.GetValue(map)!);
+        var next = map.transform.Find("Next")?.GetComponent<ButtonManager>();
+        if (next != null && Enabled(next))
+            BindResult("map_ready", new JObject(), _ => MapReady.Submit(map, next.onClick.Invoke));
     }
 
     private static string MapTitle(MapItem card)

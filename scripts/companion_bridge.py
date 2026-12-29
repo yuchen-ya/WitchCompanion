@@ -13,7 +13,8 @@ from typing import Literal, get_args
 from uuid import uuid4
 
 from companion_compact import (
-    CHAOS_RELIC, action_refs, choice_refs, compact_build, compact_history, compact_snapshot, decision_ref,
+    CHAOS_RELIC, PRIVATE_STOCK, action_refs, choice_refs, compact_build, compact_history,
+    compact_snapshot, decision_ref, is_private_stock, summarize_private_stock,
 )
 import knowledge
 
@@ -29,7 +30,7 @@ ActionKind = Literal[
     "skip_reward", "acknowledge_item", "choose_enchant_card", "finish_run",
 ]
 HostOnlyKind = Literal["choose_encounter"]
-CompanionOnlyKind = Literal["consent_restart"]
+CompanionOnlyKind = Literal["consent_restart", "withdraw_private_money"]
 BATTLE_ACTIONS = {"play_card", "overclock", "use_skill", "choose_cards", "deselect_card", "end_turn", "consent_restart"}
 REMOVAL_PHASES = {
     "sell_card": {"shop", "deck"},
@@ -41,9 +42,10 @@ SNAPSHOT_LIFETIME_MS = 5000
 NEXT_CARD_SECONDS = 2
 REWARD_SECONDS = 3
 PLAYS = {"play_card", "use_skill"}
-ADVENTURE_EFFECTS = {"move_card", "choose_reward", "eat_food", "decompose_card", "sell_relic"}
+ADVENTURE_EFFECTS = {"move_card", "choose_reward", "eat_food", "decompose_card", "sell_relic", "withdraw_private_money"}
 FOLLOWUP_ACTIONS = {"play_card", "use_skill", "choose_cards", "overclock", "eat_food", "finish_rewards",
-                    "buy", "confirm", "cancel", "sell_relic",
+                    "buy", "confirm", "cancel", "sell_relic", "take_private_card", "take_private_relic",
+                    "withdraw_private_money",
                     "open_deck", "close_deck", "move_card", "decompose_card", "choose_enchant_card", "choose_encounter"}
 SOCIAL_REQUESTS = {"send_message", "send_emote"}
 INSPECTIONS = {"get_piles": "piles", "get_teammates": "teammates"}
@@ -179,6 +181,25 @@ def reward_available(state, action):
     return (reward["reserve_count"] < reward["reserve_max"] and not reward.get("blocked_reason")
             and any(card["instance_id"] == action.get("instance_id") and not card.get("blocked_reason")
                     for card in reward["candidates"]))
+
+
+def private_storage_available(state, action):
+    stock = is_private_stock(action)
+    if not stock and action["kind"] != "withdraw_private_money":
+        return True
+    panel = state.get("private_storage")
+    if state["seat"] != "companion" or state.get("phase") != "relics" or not isinstance(panel, dict):
+        return False
+    if stock:
+        tab, _ = PRIVATE_STOCK[action["kind"]]
+        taken = "card_taken" if tab == "cards" else "relic_taken"
+        targets = action.get("targets")
+        return (panel.get("tab") == tab and panel.get(taken) is False and isinstance(targets, list) and bool(targets)
+                and all(isinstance(key, str) and key for key in targets))
+    remaining = panel.get("withdrawals_left")
+    return ("instance_id" not in action and "targets" not in action
+            and type(remaining) is int and type(action.get("uses")) is int and 0 < action["uses"] <= remaining
+            and type(action.get("expected_gain")) is int and action["expected_gain"] > 0)
 
 
 def check_action(actions, action):
@@ -323,6 +344,17 @@ def adventure_evidence(prior, state, action):
         return result
     kind = action["kind"]
     offer = find_action(prior["actions"], action)
+    stock = is_private_stock(action)
+    if (stock or kind == "withdraw_private_money") and prior.get("adventure_id") != state.get("adventure_id"):
+        return result
+    if kind == "withdraw_private_money":
+        remaining = (state.get("private_storage") or {}).get("withdrawals_left")
+        previous = prior["private_storage"].get("withdrawals_left")
+        if (type(remaining) is int and remaining >= 0 and previous - remaining == offer["uses"]
+                and "money" in before and "money" in after
+                and after["money"] - before["money"] == offer["expected_gain"]):
+            result.update(money_delta=offer["expected_gain"], effect_status="observed")
+        return result
     if kind == "sell_relic":
         if "expected_gain" in offer:
             result["expected_gain"] = offer["expected_gain"]
@@ -395,11 +427,15 @@ def adventure_evidence(prior, state, action):
     if len(new[zone]) != len(old[zone]) + 1 or len(added) != 1:
         return result
     item = added[0]
-    if not item.get("instance_id") or offer.get("definition_id", item.get("definition_id")) != item.get("definition_id"):
+    definition = action["target_id"] if stock else offer.get("definition_id", item.get("definition_id"))
+    if not item.get("instance_id") or item.get("definition_id") != definition:
         return result
-    if kind == "move_card" or zone == "reserve":
-        if item["instance_id"] != action["instance_id"]:
+    if stock:
+        areas = ("deck", "reserve") if kind == "take_private_card" else ("relics", "unequipped")
+        if any(existing.get("instance_id") == item["instance_id"] for area in areas for existing in old.get(area, [])):
             return result
+    elif (kind == "move_card" or zone == "reserve") and item["instance_id"] != action["instance_id"]:
+        return result
     if kind == "move_card":
         source = "deck" if zone == "reserve" else "reserve"
         if source not in old or source not in new or item not in old[source] or item in new[source]:
@@ -596,6 +632,7 @@ class CompanionBridge:
                 if entry.get("kind") in self.allowed
                 and (entry["kind"] in BATTLE_ACTIONS) == local["in_battle"]
                 and reward_available(state, entry)
+                and private_storage_available(state, entry)
                 and (entry["kind"] != "deselect_card" or (
                     local.get("selection") in ("Deck", "Retain", "Throw", "Burn", "CardToAction")
                     and entry.get("selection_type") == local["selection"]
@@ -650,7 +687,8 @@ class CompanionBridge:
         result = self._snapshot(full_chat=True)
         if raw and self.state["seat_claimed"] and self.state["connected"]:
             player = self.state[self.seat] or {}
-            result["raw"] = dict(actions=self.state["actions"], hand=player.get("hand"), skills=player.get("skills"))
+            actions = [summarize_private_stock(action) for action in self.state["actions"]]
+            result["raw"] = dict(actions=actions, hand=player.get("hand"), skills=player.get("skills"))
             for key in ("run_id", "adventure_id", "battle_id", "decision_id", "selection_cards"):
                 if key in self.state:
                     result["raw"][key] = self.state[key]
@@ -706,6 +744,15 @@ class CompanionBridge:
         if "stats" in player:
             build["stats"] = player["stats"]
         return build if details else compact_build(build, self.index)
+
+    def lookup_private_storage(self, query, offset, *, details):
+        self.refresh()
+        if self.state["seat_claimed"] and self.state["decision_ready"] and not self.pending:
+            for action in action_refs(self.state["actions"]).values():
+                if is_private_stock(action):
+                    _, kind = PRIVATE_STOCK[action["kind"]]
+                    return knowledge.lookup_private_stock(self.index, action["targets"], kind, query, offset, details=details)
+        return {"total": 0, "results": []}
 
     async def get_screenshot(self):
         if self.seat != "companion":
@@ -883,6 +930,7 @@ class CompanionBridge:
     async def _followup(self, start, kind, wait_ms):
         # Observe outside the writer lock. A released seat or a new choice
         # interrupts waiting, but a drawing hand is not a new choice yet.
+        return_on_own_finish = kind == "end_turn" and wait_ms is None
         if wait_ms is None:
             if kind in ("end_turn", "map_ready"):
                 wait_ms = 10000
@@ -908,6 +956,11 @@ class CompanionBridge:
                         break
                     player = state[self.seat] or {}
                     if self._card_player_stop() in ("health_critical", "resurrecting"):
+                        break
+                    # The button can open a forced discard before CmdAnnounceDone.
+                    # Once our seat has finished, don't wait on teammates by default.
+                    if (return_on_own_finish and state.get("stage") == "player"
+                            and player.get("ended") and not state.get("selection")):
                         break
                     if kind != "end_turn" and (player.get("ended") or state.get("stage") != "player"
                                                or state.get("round") != start.get("round")):
@@ -1171,15 +1224,18 @@ class CompanionBridge:
         if reason == "turn_not_settled":
             followup.update(settling=True, next="wait")
         elif not reason or reason == "selection_required" or receipts[-1]["status"] in ("stale", "rejected"):
-            # A rejected finish leaves this round open. Look for its next choice.
-            followup_kind = receipts[-2]["kind"] if reason and kind == "end_turn" and len(receipts) > 1 else kind
+            # A rejected finish leaves this round open. Only a preceding play
+            # needs time to settle when the caller did not request a wait.
+            followup_kind = kind
+            if reason and kind == "end_turn":
+                followup_kind = receipts[-2]["kind"] if len(receipts) > 1 else None
             followup = await self._followup(prior, followup_kind, wait_ms)
         if len(receipts) == i + 1 and kind in PLAYS and receipt["status"] == "submitted":
             self._observe_card(prior, before, receipt["instance_id"], receipt)
             if not reason and self.state.get("selection"):
                 reason = "selection_required"
         if (len(receipts) == i + 1 and receipt["status"] == "submitted"
-                and kind in ADVENTURE_EFFECTS and "effect_status" not in receipt):
+                and (kind in ADVENTURE_EFFECTS or is_private_stock(action)) and "effect_status" not in receipt):
             receipt.update(adventure_evidence(prior, self.state, action))
         submitted = sum(r["status"] == "submitted" for r in receipts)
         status = "submitted" if submitted == len(plan) else "partial" if submitted else receipts[-1]["status"]

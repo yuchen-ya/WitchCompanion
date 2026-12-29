@@ -85,6 +85,7 @@ internal sealed class NativeRoom : MonoBehaviour
     private void Stop(AiSlot slot)
     {
         fillLobby = null;
+        slot.CloseDlcOffer();
         CloseLink(slot);
         if (!File.Exists(QuitFile(slot))) File.WriteAllText(QuitFile(slot), "");
     }
@@ -120,6 +121,7 @@ internal sealed class NativeRoom : MonoBehaviour
             if (process.HasExited)
             {
                 fillLobby = null;
+                slot.CloseDlcOffer();
                 CloseLink(slot);
                 if (!File.Exists(QuitFile(slot))) error = $"档案 {slot.Number} 已退出，检查 companion.log";
                 File.Delete(QuitFile(slot));
@@ -384,6 +386,7 @@ internal sealed class NativeRoom : MonoBehaviour
         start.EnvironmentVariables.Remove("SteamGameId");
         start.EnvironmentVariables.Remove("SteamOverlayGameId");
         File.Delete(Path.Combine(Channel(number), "companion.show"));
+        slot.DlcOffer = RoomDlc.Offer(slot.Session, host, number, port);
         try
         {
             clients.Add(slot, Process.Start(start));
@@ -394,6 +397,7 @@ internal sealed class NativeRoom : MonoBehaviour
         }
         catch (System.ComponentModel.Win32Exception ex)
         {
+            slot.CloseDlcOffer();
             error = $"档案 {number} 启动失败";
             Debug.LogError($"[WitchCompanion] {error}: {ex.Message}");
         }

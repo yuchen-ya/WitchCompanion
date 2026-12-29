@@ -26,10 +26,18 @@ internal sealed class DecisionWindow
             return;
         }
 
-        // Ignore other players' HP, hand, and target-list churn. The particular target
-        // requested must still be present at submission; never substitute one for it.
+        // An exit button becoming clickable does not change the deck's card identities.
+        // Check the actual count and target against the live offer at submission.
         var next = new JArray(actions.OfType<JObject>().Select(action =>
-            new JObject(action.Properties().Where(p => p.Name != "targets"))));
+        {
+            var offer = new JObject(action.Properties().Where(p => p.Name != "targets"));
+            if ((string?)offer["selection_type"] == "Deck" && (string?)offer["kind"] == "choose_cards")
+            {
+                offer.Remove("min");
+                offer.Remove("early_finish");
+            }
+            return offer;
+        }));
         if (context != current || !JToken.DeepEquals(offers, next))
         {
             Id = Guid.NewGuid().ToString("N");

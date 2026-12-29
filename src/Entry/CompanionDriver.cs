@@ -65,7 +65,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
         seat = nativeSeat ?? new Seat(companion, debugPair);
         seat.Install(config);
         build.Install(config);
-        adventure.Install(config);
+        adventure.Install(config, nativeAi: isCompanion && nativeSeat != null);
         battle.Install(config);
         emotes.Install(config, OnEmoteShown);
     }
@@ -136,6 +136,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             }
             build.Clear();
             adventure.ClearWait();
+            adventure.MapReady.Clear();
             requests.Clear();
             messages.Clear();
             recentEmotes.Clear();
@@ -323,7 +324,14 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             }
             if (battleNumber > 0 && !inBattle) state["events"] = restoredEvents ?? battle.History;
             if ((battle.Result ?? restoredOutcome) is { } outcome) state["battle_outcome"] = outcome;
-            if (inBattle)
+            if (adventure.MapReady.Waiting)
+            {
+                // The ready mark clears on both success and failure, before RpcNextMap.
+                actions.Clear();
+                state["phase"] = "map";
+                state["waiting_for_team"] = true;
+            }
+            else if (inBattle)
             {
                 actions.Clear();
                 battle.Capture(state, player, actions);
@@ -378,7 +386,7 @@ internal sealed partial class CompanionDriver : MonoBehaviour
             // Invalidate a conditional end-turn if another draw or animation began in transit.
             bool settling = inBattle && actions.Count == 1 && (string?)actions[0]["kind"] == "end_turn" &&
                 (state.Value<bool>("animating") || !player.Value<bool>("hand_ready") || player.Value<int>("pending_cards") != 0);
-            decision.Refresh($"{run}/{battleNumber}/{state["phase"]}/{state["round"]}/{state["stage"]}/{battle.HealthInterruption}/" +
+            decision.Refresh($"{run}/{battleNumber}/{state["phase"]}/{state["round"]}/{state["stage"]}/{battle.HealthInterruption}/{battle.DeckOpenedFrame}/" +
                 (settling ? "settling" : (state["after_blessing_cards"] ?? state["after_card_reward_cards"])?.ToString(Formatting.None)), actions);
         }
         state["actions"] = actions;

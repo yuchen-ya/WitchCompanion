@@ -4,6 +4,16 @@ using System.ComponentModel;
 using Newtonsoft.Json.Linq;
 using Witch.Mod;
 
+internal class Singleton<T> where T : new()
+{
+    public static T Instance { get; } = new();
+}
+
+internal class GameRuntimeData
+{
+    public int Money;
+}
+
 namespace WitchCompanion
 {
     internal sealed partial class CompanionDriver
@@ -12,6 +22,7 @@ namespace WitchCompanion
         private Func<bool, JObject?>? pendingInspection;
         private JObject Inspect(JObject command) => Receipt((string?)command["request_id"], "ok");
         internal Battle Fight => battle;
+        internal Adventure Journey => adventure;
         internal bool ChatVisible => chatOpen && chatAllowed;
         internal string Draft { get => draft; set => draft = value; }
     }
@@ -20,7 +31,7 @@ namespace WitchCompanion
     {
         private readonly string? playerId;
         internal Seat(bool companion, bool debugPair, string? id = null) { playerId = id; }
-        internal bool Connected => true;
+        internal bool Connected { get; set; } = true;
         internal bool InLobby => false;
         internal string Status => "connected";
         internal void Install(ModConfig config) { }
@@ -56,7 +67,8 @@ namespace WitchCompanion
         internal event PropertyChangedEventHandler? PropertyChanged;
         internal void NotifyMoney() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Money)));
         internal int Money { get; set; }
-        internal int MoneyMultiplier => 100;
+        internal int MoneyMultiplier { get; set; } = 100;
+        internal int SafeBoxGetMoneyCount { get; set; }
         internal float MoneyCal { get; set; } = 1.08f;
         public int GetSaleProceeds(int price) => Math.Min(price, int.MaxValue - 1 - Money);
         internal List<DataConfig> relicList { get; } = new();
@@ -90,6 +102,7 @@ namespace WitchCompanion
         internal bool NeedsRefresh { get; set; }
         internal bool Animating { get; set; }
         internal string? Selection { get; set; }
+        internal int DeckOpenedFrame { get; set; }
         internal bool Joining => Waiting;
         internal bool Active => Fighting || Waiting;
         internal static int StartCount = 1;
@@ -122,7 +135,10 @@ namespace WitchCompanion
 
     internal sealed class Adventure
     {
-        internal void Install(ModConfig config) { }
+        internal MapReadiness MapReady { get; } = new();
+        internal object? Map;
+        internal Action ClickNext = null!;
+        internal void Install(ModConfig config, bool nativeAi) { }
         internal void ClearWait() { }
         internal static int Price = 12;
         internal static int Purchases;
@@ -140,6 +156,12 @@ namespace WitchCompanion
         }
         internal void Capture(JObject state, JArray actions, bool host)
         {
+            if (Map != null)
+            {
+                state["phase"] = "map";
+                actions.Add(new JObject { ["kind"] = "map_ready" });
+                return;
+            }
             if (AtSettlement)
             {
                 state["phase"] = "settlement";
@@ -152,6 +174,7 @@ namespace WitchCompanion
         }
         internal string Execute(JObject command, bool host)
         {
+            if (Map != null) return MapReady.Submit(Map, ClickNext);
             if (AtSettlement) approved = true;
             else Purchases++;
             return "submitted";
@@ -161,6 +184,22 @@ namespace WitchCompanion
 
 namespace Witch.UI.Window
 {
+    internal sealed class SafeBoxUI(WitchCompanion.RoleTable role)
+    {
+        public int DisplayedBalance { get; private set; }
+        public void ChangeMoney()
+        {
+            var profile = Singleton<GameRuntimeData>.Instance;
+            int debit = Math.Clamp(profile.Money / 10, 0, 200);
+            role.SafeBoxGetMoneyCount--;
+            profile.Money -= debit;
+            role.Money = (int)Math.Min(int.MaxValue - 1L, role.Money + (long)(debit / 2) * role.MoneyMultiplier / 100);
+            ChangeMoneyShow();
+        }
+
+        public void ChangeMoneyShow() => DisplayedBalance = Singleton<GameRuntimeData>.Instance.Money;
+    }
+
     internal sealed class RelicItemConfig(WitchCompanion.DataConfig data)
     {
         internal WitchCompanion.DataConfig dataConfig => data;

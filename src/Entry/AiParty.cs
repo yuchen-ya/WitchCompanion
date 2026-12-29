@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Newtonsoft.Json.Linq;
 
 namespace WitchCompanion;
@@ -11,6 +12,7 @@ internal sealed class AiSlot(int number, SessionFiles files)
     internal int Number { get; } = number;
     internal SessionFiles Files { get; } = files;
     internal string Session { get; } = Guid.NewGuid().ToString("N");
+    internal EventWaitHandle? DlcOffer { get; set; }
     internal string? LastChat;
     internal JObject? State;
     internal string Id => PlayerId(Number);
@@ -21,11 +23,18 @@ internal sealed class AiSlot(int number, SessionFiles files)
     internal static string DisplayName(string? character) =>
         string.IsNullOrWhiteSpace(character) ? "队友(AI)" : $"{character}(AI)";
 
+    internal void CloseDlcOffer()
+    {
+        DlcOffer?.Dispose();
+        DlcOffer = null;
+    }
+
     internal void Refresh(string run)
     {
         var state = Files.Read("companion");
         State = (string?)state?["session_id"] == Session && (string?)state["run_id"] == run &&
             (string?)state["player"]?["id"] == Id && state.Value<bool>("connected") ? state : null;
+        if (DlcOffer != null && State != null) CloseDlcOffer();
     }
 }
 

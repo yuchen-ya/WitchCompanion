@@ -63,16 +63,17 @@ public static class Entry
         {
             string? host = Argument("-witch-host");
             if (!ulong.TryParse(host, out _) || !ushort.TryParse(Argument("-witch-port"), out var port) ||
-                port == 0 || SteamManager.Initialized)
+                port == 0 || SteamManager.Initialized || GameApp.STEAMBUILD || !GameApp.OFFLINE)
             {
                 Debug.LogError("[WitchCompanion] AI requires an offline client and a valid host.");
                 Application.Quit();
                 return;
             }
+            var offlineDlc = RoomDlc.Receive(session!, host!, ai, port);
             sessionDirectory = Path.Combine(sessionDirectory, client.Name);
             driver.AddComponent<PeerWindow>().Initialize(sessionDirectory, Path.Combine(sessionDirectory, $"host-{session}.quit"));
             driver.AddComponent<CompanionDriver>().StartSession(config, sessionDirectory, session!, true,
-                nativeSeat: new Seat(true, false, ai: ai, humanId: host, port: port));
+                nativeSeat: new Seat(true, false, ai: ai, humanId: host, port: port, offlineDlc: offlineDlc));
             return;
         }
         string quitMarker = Path.Combine(sessionDirectory, $"host-{session}.quit");

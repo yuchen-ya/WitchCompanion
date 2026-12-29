@@ -169,25 +169,30 @@ def _summary(entry):
     return {k: v for k, v in entry.items() if k not in ("cards", "relics", "related_terms", "action_pool")}
 
 
+def _lookup_rank(entry, term):
+    if term == entry["id"].casefold():
+        return -1
+    names = [entry[k].casefold() for k in ("id", "name", "BackName", "Title") if k in entry]
+    if term in names:
+        return 0
+    if any(term in name for name in names):
+        return 1
+    if any(term in str(entry.get(k, "")).casefold() for k in TEXT_FIELDS + ("kind",)):
+        return 2
+
+
 def lookup_game(index, query, offset=0, *, details=True):
     term = query.replace("*", "").strip().casefold()
     if not term or offset < 0:
         raise ValueError("请提供名称、ID 或关键词，offset 必须非负")
     matches = []
     for entry in index.values():
-        if term == entry["id"].casefold():
+        rank = _lookup_rank(entry, term)
+        if rank == -1:
             results = [entry if details else _summary(entry)] + [index[k] for k in entry.get("related_rules", [])]
             return {"total": len(results), "results": results[offset:offset + 8]}
-        names = [entry[k].casefold() for k in ("id", "name", "BackName", "Title") if k in entry]
-        if term in names:
-            rank = 0
-        elif any(term in name for name in names):
-            rank = 1
-        elif any(term in str(entry.get(k, "")).casefold() for k in TEXT_FIELDS + ("kind",)):
-            rank = 2
-        else:
-            continue
-        matches.append((rank, entry))
+        if rank is not None:
+            matches.append((rank, entry))
     matches.sort(key=lambda item: item[0])
     results = []
     for rank, entry in matches[offset:offset + 8]:
@@ -198,6 +203,29 @@ def lookup_game(index, query, offset=0, *, details=True):
         else:
             results.append({k: entry[k] for k in ("id", "name", "kind", "BackName", "Expend") if k in entry})
     return {"total": len(matches), "results": results}
+
+
+def lookup_private_stock(index, ids, kind, query, offset=0, *, details=False):
+    if offset < 0:
+        raise ValueError("offset 必须非负")
+    term = query.replace("*", "").strip().casefold()
+    if term in ("卡牌", "遗物") and term != kind:
+        return {"total": 0, "results": []}
+    matches = []
+    for key in dict.fromkeys(ids):
+        entry = index[key] if key in index else {"id": key, "name": key, "kind": kind}
+        rank = 0 if not term or term == kind else _lookup_rank(entry, term)
+        if rank == -1:
+            matches = [(rank, entry)]
+            break
+        if rank is not None:
+            matches.append((rank, entry))
+    matches.sort(key=lambda item: item[0])
+    fields = ("id", "name", "Expend", "Description", "Description1", "Description2", "BackName", "BackDescription", "base_values")
+    return {"total": len(matches), "results": [
+        entry if details else {key: entry[key] for key in fields if key in entry}
+        for _, entry in matches[offset:offset + 8]
+    ]}
 
 
 def get_definitions(index, ids, *, details=True):

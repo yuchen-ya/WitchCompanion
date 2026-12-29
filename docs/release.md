@@ -1,43 +1,47 @@
-# WitchCompanion 0.10.1 发布检查
+# WitchCompanion 0.11.0 发布检查
 
 [安装与排错](workshop-install.md) · [工坊正文](workshop-page.txt) · [更新日志](../CHANGELOG.md) · [实测记录](playtest.md) · [贡献指南](../CONTRIBUTING.md)
 
-**适用于 Windows Steam 版《魔女：终末旅途》普通模式，一名真人房主带 1～3 名本机 AI。** 需要 uv 和用户自备的外部 MCP 智能体。早期实测游戏 Build 为 `27595138`。多名真人与 AI 混房未验证。
+目标为 Windows Steam 版普通模式，一名真人房主带 1～3 名本机 AI。玩家需要 uv 和自备的外部 MCP 智能体。多名真人与 AI 混房尚未验证。
 
-0.10.1 更新队伍交谈提示词和结束回合表情。更新后请[重新准备队友](workshop-install.md#upgrade)，重启各席 MCP 服务、刷新工具列表并重新复制提示词。0.9.0 客户端可沿用原有[响应解析](design.md#逐轮合并增量)。本机领席标识仍为 `act/2`，只看工具名称或领席结果无法确认服务已升级。
+**本版验证范围**　游戏 Build `27755940` 的[深渊 48 三席通关](playtest.md#party-0110)和预览录像来自本轮地图与战斗修复之前。[修复后检查](playtest.md#party-0110-fixes)记录了离线结果和待复测项目。发布说明中请区分通关录像、代码修复和最终订阅包实测。
 
-## 发布文案
+## 生成发布包
 
-工坊改动说明、GitHub Release、首页和更新日志只写玩家可用的变化、限制、升级步骤和必要的接口迁移。复盘、回归进度和样本统计分别记录在实测与协议文档中。
+1. 对照 [ModConfig.json](../ModPackage/WitchCompanion/ModConfig.json)、更新日志、安装说明与工坊正文核对版本。按[贡献指南](../CONTRIBUTING.md)从干净源码提取资料并完成构建、契约、stdio、HTTP 和知识库检查。
+2. 在同一 PowerShell 会话执行 `./scripts/package-workshop.ps1 -GameDirectory $game`。脚本只编译和打包，每次创建独立的 `build/workshop/版本-时间戳/`。
+3. 核对 `WitchCompanion/` 中的 **17 个文件**。根目录含配置、图标、安装说明、[接入指南](../AGENT_SETUP.md)和项目许可。`Scripts/` 只含 `Entry.dll`，`Setup/` 包含八个脚本、战斗规则、Mono.Cecil 及[许可](../scripts/Mono.Cecil.LICENSE.txt)。
+4. 工坊正文、更新说明、封面和六张预览都留在上传目录之外。正文取自脚本输出的 `创意工坊正文.txt`，更新说明概述 DLC、私库、地图准备和战斗响应，附上[升级步骤](workshop-install.md#upgrade)。
 
-沿用现有公开的 [Steam 创意工坊条目（3864254483）](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483) 与 [GitHub 仓库（yuchen-ya/WitchCompanion）](https://github.com/yuchen-ya/WitchCompanion)。工坊附图和动图预览由条目单独管理。
+## GitHub
 
-## 从源码生成工坊包
+在 [yuchen-ya/WitchCompanion](https://github.com/yuchen-ya/WitchCompanion) 沿用现有仓库。发布前核对 `git diff --cached --check` 和 `git diff --cached --name-status`，确保新源码及契约测试一并收录。检查本机路径、临时令牌、游戏程序集、资料表、存档、日志、录屏和上传器项目均未混入源码。发布时补上更新日志日期，版本标签使用 `v0.11.0`。
 
-先按[贡献指南](../CONTRIBUTING.md)在干净目录提取本机资料，完成构建和契约、stdio、HTTP、知识库检查。确认 [ModConfig.json](../ModPackage/WitchCompanion/ModConfig.json)、更新日志、安装说明与正文版本一致。在同一 PowerShell 会话中运行以下命令。
-
-```powershell
-./scripts/package-workshop.ps1 -GameDirectory $game
-```
-
-脚本从 `ModConfig.json` 读取 `ModVersion`，每次新建 `build/workshop/版本-时间戳/`。它会编译和打包，不部署到游戏，也不上传。含 [Agent 接入指南](../AGENT_SETUP.md) 的上传目录应有 **17 个文件**，其中 `Setup/scripts/` 下有 8 个脚本，包含 `companion_compact.py`。
-
-| 产物 | 用法 |
+| 附件 | 内容 |
 | --- | --- |
-| `WitchCompanion/` | 上传器选择此目录。根目录有配置、图标、`安装说明.md`、`AGENT_SETUP.md` 和项目许可，`Scripts/` 内是 `Entry.dll`，`Setup/` 内是运行脚本、规则、Mono.Cecil 和它的许可。 |
-| `创意工坊正文.txt` | 将其中的 BBCode 粘贴到作品描述。该文件留在上传目录外。 |
-| [工坊封面](assets/steam-cover.jpg)与六张动图 | 中英文首页按工坊顺序展示[大厅](assets/01-lobby.gif)、[发牌](assets/02-deal.gif)、[连出](assets/03-combo.gif)、[攻击](assets/04-attack.gif)、[终结](assets/05-finisher.gif)、[交谈](assets/06-chat.gif)。替换前核对昵称、私人聊天、临时连接地址及账号信息。 |
+| `WitchCompanion-0.11.0.zip` | 仅压缩上面的 `WitchCompanion/`，保留这一层目录。解压后逐文件与工坊上传目录比对。 |
+| `WitchCompanion-0.11.0-source.zip` | 从已检查的发布树导出，根目录为 `WitchCompanion-0.11.0/`。解压后核验文档链接，按贡献指南重建并复跑离线检查。 |
 
-## 更新现有条目
+<a id="更新现有条目"></a>
 
-1. 打开游戏目录下的 `Witch's Apocalyptic Journey_Data\StreamingAssets\Mod Upload Tool\WorkshopUploader.exe`。使用本机保留的 `.modproj` 关联原条目，核对作品 ID、所有者和游戏。仅选本次新建的 `WitchCompanion` 文件夹。保留原条目，避免重复创建。
-2. 核对创意工坊标题 **「我的朋友很少，我的token很多｜AI 联机队友 (MCP)」**（游戏内 `ModConfig.json` 的 `ModName` 保持简洁名「我的朋友很少，我的token很多」，不影响列表显示与 `ModName.ModAuthor` 校验）、[工坊封面](assets/steam-cover.jpg)、动图顺序、正文、更新说明和可见性。工坊说明应保留外部模型费用、磁盘占用、存档覆盖和隐私提醒。
-3. 核对订阅下载内容与打包目录。关闭游戏、[备份房主和各 AI 存档](workshop-install.md#resume)，停用重复手动安装的副本。核实只启用订阅版本，重进大厅能准备、添加队友和连接智能体。
-4. 运行代码变更后，复查领席与手动接管、准备与换角、房主手牌隐私、聊天与表情、战斗领奖和原档案续玩。记录复现步骤及未覆盖项。候选消失、重复扣款、误操作其他席位或隐私泄露都应先修复。
-5. 更新现有条目时保留原有可见性。回查作品 ID、版本、标题、正文和预览，核对[中文首页](../README.md)和[英文首页](../README_EN.md)中的工坊链接。
+## Steam 创意工坊
 
-## 源码分发
+使用游戏目录下的 `Witch's Apocalyptic Journey_Data\StreamingAssets\Mod Upload Tool\WorkshopUploader.exe` 和本机保留的 `.modproj` 更新[原条目 3864254483](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483)。核对所有者、游戏和可见性。内容目录只选本次生成的 `WitchCompanion/`。工坊标题沿用「我的朋友很少，我的token很多｜AI 联机队友 (MCP)」，游戏内 `ModName` 保持「我的朋友很少，我的token很多」。
 
-源码包应可独立构建，保留项目许可和 [Mono.Cecil 许可](../scripts/Mono.Cecil.LICENSE.txt)。只收录首页、变更记录、贡献说明、忽略规则、文档、源码、脚本、测试以及 Mod 的配置和图标。发布前从压缩包解压复测，检查相对链接和暂存清单。
+沿用[方形封面](assets/steam-cover.jpg)。按下列顺序单独管理预览，检查玩家昵称、私人聊天、账号和 MCP 地址。仓库仅保留两张截图和一张动图，完整六张随本地发布材料存放。
 
-早期开发历史含旧项目素材。首次分发使用仅含上述文件的独立仓库，保留原开发仓库供本地追溯。游戏本体、提取的资料表、存档、原始录像、含玩家昵称的本地截图（如被 `.gitignore` 忽略的 `docs/assets/lobby-party.jpg`）、上传器项目和本机配置均留在本地，手动打源码包时务必排除。
+| 预览 | 画面 |
+| --- | --- |
+| [01-lobby.jpg](assets/01-lobby.jpg) | 三席在线，四人准备 |
+| `02-tactics.jpg` | 地图上讨论血量和下一步安排 |
+| [03-emote.gif](assets/03-emote.gif) | 森林战斗结束回合时的表情 |
+| [04-trade.jpg](assets/04-trade.jpg) | 休息室里商量换牌 |
+| `05-combo.gif` | 连续出牌与伤害结算 |
+| `06-clock.gif` | 钟盘前的连击，不含结局对话 |
+
+## 实机回归
+
+- 关闭游戏并[备份存档](workshop-install.md#resume)，停用重复安装副本。验证领席、选角、手动接管、手牌隔离、交谈与表情、领奖和按原档案编号续玩。
+- 分别启用和停用 DLC，重启游戏后重新加人，核对卡包和私库候选。跨休息室及续档检查真实和虚拟库存共用每局一张牌、一件遗物的额度。确认取款次数、钱包到账和真实仓库余额。
+- 验证三席同时在线时地图转场能解除核验、等待房主时不重复准备。强制弃牌或留牌后核对结束回合只提交一次，并分别记录房主勾选和工具返回时间。
+- 发布后核对原条目、版本、可见性、正文、预览顺序、两种语言首页的链接和订阅下载内容。只启用订阅版复查首次准备、添加队友与连接智能体。

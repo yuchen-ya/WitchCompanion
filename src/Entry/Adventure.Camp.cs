@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using Michsky.MUIP;
@@ -13,6 +14,10 @@ namespace WitchCompanion;
 internal sealed partial class Adventure
 {
     private int foodChangeFrame = -1;
+    private bool usePrivateStock;
+    private SafeBoxUI? stockWindow;
+    private List<string>? stockCards;
+    private List<string>? stockRelics;
 
     private void Rest(BreaksUI camp)
     {
@@ -129,16 +134,39 @@ internal sealed partial class Adventure
     private void PrivateStorage(SafeBoxUI box, JObject state, bool cards)
     {
         var role = RoleTable.Instance;
-        state["private_storage"] = new JObject
+        var panel = new JObject
         {
             ["tab"] = cards ? "cards" : "relics",
             ["card_taken"] = role.GetCardInBack, ["relic_taken"] = role.GetRelic
         };
+        state["private_storage"] = panel;
+        if (usePrivateStock)
+        {
+            panel["withdrawals_left"] = role.SafeBoxGetMoneyCount;
+            var (uses, gain) = CampRules.Withdrawal(role);
+            string page = cards ? "卡牌" : "遗物";
+            if (uses > 0 && Enabled(box.transform.Find($"Content/Backpack/Windows/{page}/Fetched").GetComponent<ButtonManager>()))
+                Bind("withdraw_private_money", new JObject { ["uses"] = uses, ["expected_gain"] = gain },
+                    _ => CampRules.Withdraw(box, role, uses, gain));
+        }
         if (cards ? role.GetCardInBack : role.GetRelic) return;
         // PutItBack marks the card as taken before checking space.
         string? destination = cards ? CampRules.CardDestination(role, shared: false) : RelicDestination;
         if (destination == null) return;
         var storage = cards ? box.cardBox : box.relicBox;
+        string kind = cards ? "take_private_card" : "take_private_relic";
+        if (usePrivateStock && storage.gameObject.activeInHierarchy)
+        {
+            if (stockWindow != box)
+            {
+                stockWindow = box;
+                stockCards = stockRelics = null;
+            }
+            var targets = cards ? (stockCards ??= StockIds(true)) : (stockRelics ??= StockIds(false));
+            if (targets.Count > 0)
+                Bind(kind, new JObject { ["instance_id"] = "stock", ["targets"] = new JArray(targets), ["destination"] = destination },
+                    cmd => TakeStock(box, storage, cards, (string)cmd["target_id"]!));
+        }
         foreach (var item in storage.GetComponentsInChildren<SafeBoxItem>())
         {
             var data = item.dataConfig;
@@ -148,14 +176,60 @@ internal sealed partial class Adventure
             var option = BuildSnapshot.Definition(data);
             option["name"] = item.itemName;
             option["destination"] = destination;
-            Bind(cards ? "take_private_card" : "take_private_relic", option, _ =>
-            {
-                box.PutItBack(item.gameObject);
-                relicChangeFrame = Time.frameCount;
-                return cards ? role.cardList.Contains(data) || role.UnCardList.Contains(data)
-                             : role.relicList.Contains(data) || role.WithoutArmedRelicList.Contains(data);
-            });
+            Bind(kind, option, _ => TakePrivate(box, item, cards));
         }
+    }
+
+    private static List<string> StockIds(bool cards)
+    {
+        var config = Singleton<GameConfigManager>.Instance;
+        var profile = Singleton<GameRuntimeData>.Instance;
+        var rows = config.GetTable(cards ? DataType.Card : DataType.Relic).Getlines();
+        var evolutions = cards ? PrivateStock.PermanentEvolutionTargets(
+            rows.Where(row => config.NativeIds.Contains(row["Id"]))) : null;
+        var ids = new List<string>(rows.Count);
+        foreach (var row in rows)
+        {
+            string id = row["Id"];
+            if (!config.NativeIds.Contains(id) || !config.DataConfigCache.ContainsKey(id)) continue;
+            // Starred evolution results can live in a vault even while locked for random drops.
+            if (!PrivateStock.Eligible(row, cards, config.LockedIds.Contains(id), evolutions?.Contains(id) == true)) continue;
+            if (!config.Dlc.IsBlocked(id) && !profile.IsLocked(config.GetPackBelong(row))) ids.Add(id);
+        }
+        return ids;
+    }
+
+    private bool TakeStock(SafeBoxUI box, Transform storage, bool cards, string id)
+    {
+        // DecisionWindow checked the exact ID against this tab. Construct only the
+        // chosen instance: SafeBoxItem.Init can run the item's scripts.
+        var config = Singleton<GameConfigManager>.Instance;
+        var profile = Singleton<GameRuntimeData>.Instance;
+        var type = cards ? DataType.Card : DataType.Relic;
+        var row = config.GetOne(type, id);
+        if (config.Dlc.IsBlocked(id) || profile.IsLocked(config.GetPackBelong(row))) return false;
+        var data = new DataConfig(id, type);
+        if (config.Dlc.IsBlockedItem(data)) return false;
+        var obj = Singleton<ObjectPool>.Instance.Get(storage.Find("Item").gameObject, storage);
+        var item = obj.GetComponent<SafeBoxItem>();
+        if (item == null) item = obj.AddComponent<SafeBoxItem>();
+        item.safeBoxUI = box;
+        item.ItemType = cards ? "Card" : "Relic";
+        item.hasInBack = true;
+        item.InBackPack = false;
+        item.tooltip = box.tooltip;
+        item.Init(data);
+        return TakePrivate(box, item, cards);
+    }
+
+    private bool TakePrivate(SafeBoxUI box, SafeBoxItem item, bool cards)
+    {
+        var role = RoleTable.Instance;
+        var data = item.dataConfig;
+        box.PutItBack(item.gameObject);
+        relicChangeFrame = Time.frameCount;
+        return cards ? role.cardList.Contains(data) || role.UnCardList.Contains(data)
+                     : role.relicList.Contains(data) || role.WithoutArmedRelicList.Contains(data);
     }
 
     private void RelicOrder(Transform equipped)

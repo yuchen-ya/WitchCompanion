@@ -53,7 +53,11 @@ RuntimeGameplayAutomationService.GetLegalActions()
 
 **实机范围**　0.3.1 已用一个 Steam 房主和三个本机 AI 完成入房、整备、战斗、失败结算和重新组队。0.3.1 大厅修复版还验证了一次四席续档回到第 2 层地图，以及移除已准备 AI 后用同档案重新加入并准备。2 真人 + 2 AI、3 真人 + 1 AI 和 4 真人无 AI 仍待实测。0.5.3 开局、0.5.4 续档的真人房主和三名 AI 已[通关](playtest.md#steam-clear-054)。0.5.5 完成[订阅包隔离复测](playtest.md#private-055)。
 
-**离线 AI 的局外进度**　从 0.5.3 起，原生联机 AI 在主菜单完成离线和独立存档校验后、连接房主前调用原版 `Commands.unlockall()`。原版按 `LockedIds` 遍历，只解锁 `Dlc.IsBlocked` 未拦截的项目。`GameEntryUI.ShowCareer` 还会在 `playCount=0` 时仅列首个职业，因此只将零局 AI 的计数置为 1。沿用游戏的存档时机，不替换档案，不添加局内物品或金币。真人房主和调试双端不执行这段初始化。
+**本机 AI 的 DLC**　0.11.0 在 Steam Build `27755940` 上核对了原版加载顺序。添加队友时，`NativeRoom.Launch` 调用原版 `SteamManager.HasInstalledDlc(DlcContent.AppId)`，核对房主 Steam 身份及本次加载的 `Dlc.GrantedIds`。通过后，[RoomDlc](../src/Entry/RoomDlc.cs) 用一次性 Windows 事件把结果交给这次启动的本机 AI。事件按 DLC、会话、房主、档案和回环端口区分，入房、取消、启动失败或副本退出时关闭。没有信号的副本保留原版离线配置。
+
+副本通过独立存档和离线检查后，在 `GameConfigManager.Init` 加载 Mod 的阶段使用本机原版表构建本次进程的 `DlcContent`。后续由原版执行 `ApplyToLists` 和 `LockedIds.ExceptWith(GrantedIds)`，职业、卡包、准备和续档沿用原版检查。`CardPackUI` 仍按各自档案保存勾选偏好。更改 Steam DLC 状态后要重启游戏并重新添加队友。
+
+**离线 AI 的局外进度**　原生联机 AI 在主菜单、连接房主前解锁本体进度。未同步 DLC 时沿用原版 `Commands.unlockall()`。同步时按副本原有的离线 `Dlc.IsBlocked` 过滤 `LockedIds`，仅对本体允许的项目调用 `Commands.unlock`，防止 DLC 技能和变身形态进入永久解锁集合。`GameEntryUI.ShowCareer` 在 `playCount=0` 时仅列首个职业，因此只将零局 AI 的计数置为 1。真人房主和调试双端不执行这段初始化。
 
 **地图整备保存**　原版 `OutDeckUI.OnDisable` 在地图上发送 `CmdSyncRoleTable`。0.5.4 在房主端 `GameServer.ReceiveRoleTable` 前后检查本房 AI 的主牌和备选实例序列。已有全队同步完成、普通地图打开且原版已将变化写入当前冒险档内存时，调用 `GameSaveManager.Save()`。避免再次调用 `GameServer.SaveGame()` 重置全员收集计数与回调。准备按钮只通知队伍就绪。
 
@@ -61,7 +65,7 @@ RuntimeGameplayAutomationService.GetLegalActions()
 
 **战斗与过渡阶段**　0.5.5 将生命耗尽、复活和行动权变化纳入连出检查。超时回执按同席同战的提交与生效事件核对。`damage`、`hit_display` 和相邻快照差值分开记录，避免同一命中重复计数。追加奖励、切图和逐字对话期间按原版界面状态限制操作。金币奖励的 `expected_gain` 是本席预计到账，最终以余额为准。详见[接入协议](design.md)。
 
-**已知限制**　Steam 大厅成员数可能与实际空位不一致。AI 离线运行，不共享真人 DLC、解锁或其他 Mod。原版 `CheckMustSameMods` 会对启用的模组列表差异弹窗，必要时显示 AI 窗口查看。原生房主向各 AI 席位发布战况时省略手牌和私有操作候选。MCP 也只提供本席手牌和选牌候选。
+**已知限制**　Steam 大厅成员数可能与实际空位不一致。AI 离线运行，不共享真人的局外进度或其他 Mod。原版 `CheckMustSameMods` 会对启用的模组列表差异弹窗，必要时显示 AI 窗口查看。原生房主向各 AI 席位发布战况时省略手牌和私有操作候选。MCP 也只提供本席手牌和选牌候选。
 
 ## 隔离双端玩家席位
 
@@ -84,16 +88,18 @@ RuntimeGameplayAutomationService.GetLegalActions()
 | 回合结束 | `FightUI.turnButton` 的有效点击对应本地提交。房主在 `FightManager.CmdAnnounceDone` 按玩家实例去重，收齐后广播 `EndPlayerturn`。用等待提示和阶段变化区分个人提交与全队推进。 |
 | 非战斗聊天 | 使用独立的本机消息与房主窗口。自 `ReadyToInit` 进入等待即禁止文字。胜利时 `fightType` 会先变为 `None`，还要等到奖励箱出现或战斗界面关闭。 |
 | 原版表情 | 从当前可点的 `EmojiPanelUI` 读取角色已有按钮和 `GifAsset`，核对遮挡与原版冷却后调用 `ShowEmoji`。联机发送由原版完成。用 `DialogueBox.ShowEmoji` 后置回调记录实际展示。没有可用面板时不提供候选。 |
-| 事件与地图等待 | `EventUI.TryChangeMap` 关闭本地事件并通知原版。`MapManager.TryChange` 在换图时清除等待标记。地图就绪取 `TopBarUI.IdToStatusItem` 本席可见的 Done 标记。 |
+| 事件与地图等待 | `EventUI.TryChangeMap` 关闭本地事件并通知原版。地图准备观察按钮回调是否调用 `MapManager.RequestNextMap`，再等同一 `MapSelectUI.ConfirmNextMap`。本席顶栏 Done 标记仅辅助显示等待。 |
 | 状态 | `BuffItem.UpdateTooltip` 可能执行脚本，观察时不调用。用已激活且未清除的 `buffConfig` 获取名称、类型、层数与正数上限、减层量。仅悬停时取原有文本缓存，未悬停用定义解释。 |
 | 事件转战斗 | `ReadyToInit` 只表示本席就绪。个人事件出口不同，原版可能改为广播 `MapManager.UserCode_RpcTryChange`，此时清除待入战状态。仅以 `FightInit.Init` 确认新战斗。 |
 | 最终结算 | `GameExitUI` 已算分且尚未关闭时，`finish_run` 绑定当前结算页，执行原版最后一次 `NextShow` 对应的 `ReturnAsync`。它负责发奖和离房，销毁界面时保存。双 AI 的已提交确认按本局隔离，释放席位不撤销。`GameExitUI.loss` 明确失败。`BreaksUI.ReturnHome` 也可提前结束，`Fight_Escape` 也会触发 `Win`，因此需同时核对 `MapManager.WinTheGame()` 及原版跳过宝箱的终局关卡实际进入 `Fight_Win.WinLogic`。 |
 
 ## 指令到达与状态刷新
 
-空闲时 `CompanionDriver.Update` 约每 120 毫秒采样一次。已联机且由模型控制时，主线程可提前检查本席是否有待处理指令。`StartRoundEnd`、`ActionAfter`、牌堆选择窗口开关、手牌恢复可操作和已观察到的演出队列转空也会触发提前采样。每次执行前仍检查当前连接、控制权、决策编号和实际候选。
+空闲时 `CompanionDriver.Update` 约每 120 毫秒采样一次。已联机且由模型控制时，主线程可提前检查本席是否有待处理指令。`StartRoundEnd`、`ActionAfter`、`FightUI.SelectInit`、本席 `CmdAnnounceDone`、牌堆选择窗口开关、手牌恢复可操作和已观察到的演出队列转空也会触发提前采样。每次执行前仍检查当前连接、控制权、决策编号和实际候选。
 
-操作后重新采集本席状态，先发布快照，再写对应请求的回执。技能脚本返回的同一帧可能还没有选牌窗口，此时清掉旧候选并尽快复查。`DeckUI.CreateDeckMenuForSelect` 刚执行时，允许提前完成的按钮可能尚未就绪。下一帧再读取 `min`、`max` 和 `early_finish`，避免把可选 0 至 1 张误报为必选 1 张。
+操作后重新采集本席状态，先发布快照，再写对应请求的回执。技能脚本返回的同一帧可能还没有选牌窗口，此时清掉旧候选并尽快复查。`DeckUI.CreateDeckMenuForSelect` 的创建帧不提供选牌。之后退出按钮是否能通过 `UIUtil.CheckClickable` 可能继续变化。同一牌堆窗口仅 `min` 和 `early_finish` 随之变化时保留决策号，提交时仍核对最新选择数量、卡牌实例及退出按钮。重新开窗、候选顺序改变或已选顺序改变都会关闭旧决策。
+
+Build `27755940` 的 `MapSelectUI.TryContinue` 会检查地图完整性、网络状态和请求间隔。`SelectMap` 通过遮幕和动画检查才会调用 `RequestNextMap`。原版服务器在正常过图和缺失节点或骰子时都会清空准备标记，只有正常推进才广播 `RpcNextMap`。因此请求已发出后禁止重复点击，等对应地图的确认回调再恢复操作。断线及换局清除等待。
 
 收到回执时，联机伤害可能还在同步。验证最终结果要结合 `observed`、房主端的 `visible_change` 和最新数值。参见[回执与等待参数](design.md#减少重复读取)和[延迟实测](playtest-history.md#latency)。
 
@@ -108,6 +114,8 @@ RuntimeGameplayAutomationService.GetLegalActions()
 - `EventCenter` 的 `ActionAfter{InstanceId}` 可配合 `ActionData` 核对当时的可见变化。时之笼等延迟效果仍需继续观察。重用同一张牌会另记序号。双方投票重开会直接收到 `Init`，即使界面没有关闭也划为新战斗。
 - `NormalMapManager.WinTheGame()` 只判断楼层。关底的 `Fight_Win` 以及原生结算都要核对。`GameExitUI.loss` 影响清零、通关记录和结算剧情，`ReturnAsync` 只在该值为假时记录通关。假战斗可能通过 `Fight_Loss` 转为逃跑，未实测这条路径后继续获胜时的原版标志。即便战斗记录为胜利，也不能覆盖原版失败结算。
 - `FightUI.Yes` 会先设置私有 `selectConfirmed`，协程可能还要等所有手牌动画完成。此时不允许重新确认。`DeckUI.CreateDeckMenuForSelect` 的第 2 个参数是已选列表，原版按点击顺序追加或删除。第 3 个参数是来源集合，不按来源顺序导出。接管后仅补选剩余数量，已选顺序变化使旧决策失效。
+- 「悲悯」(`Crowdfundingcard_67`) 的原版 `InitScript` 和 `UseScript` 分别读取当时的目标生命。基础伤害取目标当前生命整除 2，自伤取自身生命上限乘基础伤害后整除目标生命上限（分母至少为 1）。观察阶段只读现有卡面，禁止为了更新预览改写目标或执行脚本。
+- 「结构防护」(`SpecialBuff_HJE_AbsoluteShield`) 的 `ClearScript` 会移除 `buff_limitdamage`。最后一层复活后，同一回合仍可能受到伤害。MCP 只提示此例外，保留原版状态原文。
 
 ## 选怪、商店与个人构筑
 
@@ -138,8 +146,18 @@ Build `27728236` 的顶栏遗物和两处售牌菜单均用 `RoleTable.GetSalePr
 
 - **食物**　`Breaks/Break-Night/com/eatList` 有六个带按钮的 `FoodItem`。点击调用本地 `EatFood`，倒地先恢复到 1，再按当前生命乘表中 `Hp` 百分比取整加 5，受当前上限限制。随后上限增加 `HPPercent × 2` 点，`RoleTable.MaxSan` 同时补回等量生命。这条按钮路径没有发送 `RpcEatFood`。AI 只点击实际存在的按钮，等待帧末销毁后重新观察。
 - **共享仓库**　`BreaksUI.Awake` 重置本席次数。每个整备厅最多交入两张牌和一件遗物，取出一张牌和一件遗物。`WarehouseUI.MoveCheck` 会直接扣次数，预览仅读取计数。提交调用 `WarehouseItem.TryMove`，排除 DLC 限制、永恒牌、跌破主牌下限和备选区已满时取牌。送出走 `RpcSendItem`，取出走 `RpcGetItem`。房主按实例判定库存，同时申请时可能已被其他人取走，提交回执不保证到账。共享牌进备选区，遗物优先装备，满六件后进备用区。
-- **私人仓库**　只允许 `SafeBoxUI` 当前页中属于本席原库存的物品。按 `GetCardInBack`、`GetRelic` 各允许带入一件，开关窗口不会重置。原版 `PutItBack` 在判断卡牌容量之前就设置标记，因此先确认主牌或备选区还有空位。原版优先放入主牌区。库存结算沿用 `SafeboxSave`，不复制真人库存，也不开放存入、丢弃或金钱操作。
+- **私人仓库**　`SafeBoxUI` 本席真实库存与虚拟候选共用 `GetCardInBack`、`GetRelic`，每局各允许带入一件，重开窗口或到达下个普通休息点不会重置。`PutItBack` 会先消耗机会再检查卡牌容量，因此提交前先确认主牌或备选区有空位。卡牌优先入主牌，遗物满六件入备用区。真实库存沿用 `SafeboxSave`。未提供存入和丢弃操作。
 - **遗物顺序**　`BlessingRelic.Init` 按 `RoleTable.relicList` 顺序加入遗物，`Apply` 依次执行 `FightScript`。原版同栏拖拽会直接返回，跨栏重新装备会触发集合的新增处理。排序使用 `ObservableCollection.Move` 和对应槽位的 `SetSiblingIndex`，保留原实例和备用区，顶栏走原版属性变化通知。仅接受当前装备的完整排列。
+
+### 本机 AI 的虚拟私库
+
+0.11.0 按 Steam Build `27755940` 核对。只有普通模式的本机 AI 在休息室打开个人背包时提供虚拟候选。真人、调试双端和共享仓库不参与。
+
+- **物品**　[PrivateStock](../src/Entry/PrivateStock.cs) 只筛选原版可用定义，检查物品及所属卡包的 DLC 权限和卡包解锁状态。本局卡包勾选控制掉落，不限制以往可存入的物品。默认锁定的物品仅收录有明确永久来源的初始牌、固定奖励和永久进化目标。职业技能、临时生成物、永恒牌和缺少必要配置的条目排除在外。
+- **领取**　按窗口和页签缓存候选 ID。观察时不创建物品或执行物品脚本。提交按 `DecisionWindow` 校验目标并复查权限，仅为所选定义创建一个新实例，按 `ShowHadItems` 初始化 `SafeBoxItem`，通过原版 `PutItBack` 转入本席构筑。虚拟物品不会批量写入 `CardData` 或 `RelicData`。
+- **金币**　`BreaksUI.Awake` 将 `SafeBoxGetMoneyCount` 重置为 5。`ChangeMoney` 每次从仓库扣余额的十分之一，至多 200，角色得到其中一半，随后应用 `MoneyMultiplier` 和钱包上限。仅在原版取款按钮可用时提供操作。[CampRules](../src/Entry/CampRules.cs) 在同步调用期间为本席提供足额虚拟余额，逐笔检查次数和钱包增量，在 `finally` 恢复原余额并刷新显示。没有收益时不点击。
+
+在本机表和游戏程序集上离线模拟 Steam 授权，启用 DLC 时得到 22 个职业、21 个可见卡包和 315 张牌、165 件遗物的候选。未启用时分别为 18、19、279、155。实机结果还取决于原版数据缓存、窗口、已用次数和容量。本次离线检查没有执行联机 UI 点击。
 
 ## 既有实测与资料
 

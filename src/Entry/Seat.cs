@@ -15,7 +15,7 @@ using Witch.UI.Window;
 namespace WitchCompanion;
 
 internal sealed class Seat(bool companion, bool debugPair, bool nativeHost = false,
-    int ai = 0, string? humanId = null, ushort port = 0)
+    int ai = 0, string? humanId = null, ushort port = 0, DlcContent? offlineDlc = null)
 {
     private const string HostId = "91000000000000001";
     private const string CompanionId = "91000000000000002";
@@ -76,9 +76,8 @@ internal sealed class Seat(bool companion, bool debugPair, bool nativeHost = fal
         if (ai != 0)
         {
             kcp.Port = port;
-            // Only isolated native guests reach this branch. The game's unlock
-            // command respects DLC, but ShowCareer separately limits first runs.
-            Commands.unlockall();
+            RoomDlc.UnlockBaseProgression(offlineDlc);
+            // ShowCareer separately limits first runs.
             if (profile.playCount == 0) profile.playCount = 1;
         }
         else if (debugPair) kcp.Port = 7778;

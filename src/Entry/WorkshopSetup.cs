@@ -24,7 +24,8 @@ internal sealed class WorkshopSetup(string mod, string version, string game, str
             return false;
         var written = File.GetLastWriteTimeUtc(ready);
         string source = Path.Combine(game, GameName + "_Data");
-        if (File.GetLastWriteTimeUtc(Path.Combine(source, "Managed", "Witch.Core.dll")) > written ||
+        if (File.GetLastWriteTimeUtc(Path.Combine(source, "Managed", "Witch.dll")) > written ||
+            File.GetLastWriteTimeUtc(Path.Combine(source, "Managed", "Witch.Core.dll")) > written ||
             File.GetLastWriteTimeUtc(Path.Combine(source, "data.unity3d")) > written) return false;
         for (int i = 1; i <= 3; i++)
         {

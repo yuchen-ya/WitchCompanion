@@ -129,7 +129,7 @@ internal sealed partial class Battle
             state["selection"] = "Deck";
             // In the creation frame Unity has not yet laid out the exit button.
             // Publishing a mandatory choice now would invalidate it on the next frame.
-            if (Time.frameCount == deckOpenedFrame)
+            if (Time.frameCount == DeckOpenedFrame)
             {
                 refreshRequested = true;
                 return;

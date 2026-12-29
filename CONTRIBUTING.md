@@ -29,7 +29,25 @@ uv run --python 3.12 --script tests/test_local_mcp.py -v
 uv run --python 3.12 --script tests/test_knowledge.py -v
 ```
 
-以上检查不启动游戏。若要实际进房，源码版 `start-local.ps1` 还需全局工具 `ilspycmd`，可用 `dotnet tool install --global ilspycmd` 安装。优先在[隔离双端](README.md#启动本机双人调试副本独立存档)复现。修改战斗观察时，再运行 [B1 只读探针](docs/playtest.md#recheck)。需要固定牌组时参阅[预设场景](tests/presets/README.md)。
+以上检查不启动游戏。修改战斗观察时，再运行 [B1 只读探针](docs/playtest.md#recheck)。需要固定牌组时参阅[预设场景](tests/presets/README.md)。
+
+## 隔离双端调试
+
+先按上文设置 `$game` 并提取资料，安装全局工具 `dotnet tool install --global ilspycmd`。以下两种方式都使用独立存档，不向 Steam 安装目录部署 Mod。
+
+| 调试方式 | 启动命令 | 会话目录 |
+| --- | --- | --- |
+| 真人房主与 AI 队友 · UDP 7777 | `./scripts/start-local.ps1 -GameDirectory $game` | `build/session` |
+| 双 AI · UDP 7778 | `./scripts/start-local.ps1 -GameDirectory $game -DebugPair` | `build/debug/session` |
+
+第一种方式用 `uv run --python 3.12 --script scripts/companion_mcp.py` 接入队友。第二种方式让两个独立智能体各启动下面对应的一条命令。
+
+```powershell
+uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/session --seat companion
+uv run --python 3.12 --script scripts/companion_mcp.py --session build/debug/session --seat host
+```
+
+自定义 MCP 客户端应为每席单独保存上一帧及牌面编号。有 `base` 时按[合并规则](docs/design.md#逐轮合并增量)更新，无 `base` 时整份替换。基线丢失时用 `get_state()` 恢复，先核对上次操作，避免重复执行。
 
 ## 修改入口
 

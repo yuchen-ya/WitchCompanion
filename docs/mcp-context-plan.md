@@ -4,7 +4,7 @@
 
 ## 迁移客户端
 
-将游戏端和 MCP 一起更新，重启各席 stdio 服务并刷新工具列表。应看到 `act(decision_id, steps)`，0.10.1 新增可选参数 `end_emote`。只看到 `submit_action`、`submit_cards`，或领席返回 `restart_mcp_and_refresh_tools` 时，停止领席，重启旧进程。0.7.0 也提供 `act`，但无法通过新版的领席检查。0.8.x、0.9.x 和 0.10.x 共享领席标识，升级后仍需重启服务并使用新版提示词。
+将游戏端和 MCP 一起更新，重启各席 stdio 服务并刷新工具列表。应看到 `act(decision_id, steps)`，0.10.1 新增可选参数 `end_emote`。只看到 `submit_action`、`submit_cards`，或领席返回 `restart_mcp_and_refresh_tools` 时，停止领席，重启旧进程。0.7.0 也提供 `act`，但无法通过新版的领席检查。0.8.0 至 0.11.0 共享领席标识。升级到 0.11.0 后请确认实时服务的 `lookup_game` 包含可选参数 `private_storage`。
 
 stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是无缩进 JSON，解析后与 `structuredContent` 相同，读取一份即可。
 
@@ -52,7 +52,7 @@ stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是
 友军列表中 `from_self` 指从本帧合并后的 `self` 一次性复制对应字段。增量中的 `allies`、`enemies` 若为对象，按上述单位标识更新所列字段，单位内部的 `removed` 列出该单位要删除的字段。`self`、`host`、`companion` 和敌我单位的 `statuses` 若为对象，先按可选的 `drop` 名称列表删除，再按可选的 `set` 行列表原位覆盖同名状态，新增行追加到末尾。重名或无法保留顺序时会收到新数组。数组直接整组替换。
 
 - `actions.play_card`、`actions.use_skill` 和 `actions.overclock` 分别使用 `c1`、`s1`、`o1` 等短号。对象型 `play_card` 的键 `cN` 同时给出操作号和槽位 N。数组型操作仍按显式字段读取，`slot` 是从 1 开始的原位置。`inactive.hand` 和 `inactive.skills` 无可提交短号。`self.hand_count=0` 表示已知空手，缺失或 `null` 表示未取得，`[]` 表示已知空集合。
-- `actions.play_card` 中，除 `ref` 和 `slot` 外完全相同的候选用 `same_as` 引用本帧首次出现的完整行。以[示例](example-state.json)为例，`c3` 借用 `c2` 的费用、效果和目标，选第三张时仍提交 `{"ref":"c3","target":"m1"}`。同名或同定义不足以合并。
+- `actions.play_card` 中，除 `ref` 和 `slot` 外完全相同的候选可用 `same_as` 引用本帧首次出现的完整行。以[示例](example-state.json)为例，`c3` 借用 `c2` 的费用、效果和目标，选第三张时仍提交 `{"ref":"c3","target":"m1"}`。移位后如两行都匹配上一帧的同一张牌面，两行会直接引用同一个 `prev`。始终按短号查行并保留本行的短号与槽位。
 - 先按[合并规则](design.md#逐轮合并增量)登记 `faces`。顶层 `statuses` 是已知规则，`effect_of` 只借同名祝福已给过的相同说明。同一席位跨战复用行动、不可用手牌、选牌、奖励、移牌和敌方意图的面号。`like` 继承已给出的完整面，行内差异覆盖旧值。地图、领奖和进战都沿用本会话的面号和规则。收到无 `base` 的全量时重建。面号不能代替操作号、目标或选牌实例。
 - 展开后的操作行的 `id` 是定义编号，`effect` 为现场卡面。`cost` 是预计扣费，`required_power` 是魔能门槛，与扣费相等时省略。`null` 表示未知，0 表示已知零值。核对 `cooldown`、`popularity_cost`、`face`、`seal`、`play_blocked_reason` 等额外限制。超频不打出这张牌，可能致死，须单独明确指定。
 - 战斗中单位的 `statuses` 是行数组，按本帧 `status_fields.units` 的列名读取。顶层 `statuses` 按名称索引，每个值按 `status_fields.definitions` 读取。同名不同定义按 `definition_id` 查表。沿用已知列名，定义表出现新列时追加到末尾。缺失的中间值填 `null`，缺失的尾列省略。当前生效的状态只看单位行。示例中 `["毒素",2]` 在 `["name","stacks"]` 下表示 2 层毒素。可见上限看 `cap`，衰减看 `decay`、`reduce_per_attacked` 和 `reduce_per_use`。缺少实时说明时不要把模板当作现场数值。
@@ -63,6 +63,8 @@ stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是
 混乱下首步按当前门槛决定。后续可排 `base_zero=true` 的普通牌和可用技能，仍逐步核对。该标记属于当前候选，不能从 `cost=0` 或其他同面号的牌推断。镜中虚影等直接请求牌堆选牌时，原版检查来源及准备弹窗期间暂停提供普通出牌，等到可选、取消或无可选对象再继续。若批次中途出现选牌，检查 `partial` 和剩余步骤，先处理当前选择。
 
 单独提交 `end_turn` 可以主动结束回合。若当前窗口已提供 `end_turn`，也可把它作为最后一步明确追加到连牌中，计入 8 步。例如 `["s1",{"ref":"c2","target":"m1"},"end_turn"]`。前序操作必须均有对应执行证据，仍在本席同一回合，且手牌就绪、待抽为 0、动画完毕、只剩结束回合才会提交。出现其他合法候选时返回 `partial` 和 `other_actions_available`，末步仍在 `not_attempted`。结算超出步骤间等待时间时，按 `next` 继续，不自动补交。
+
+玩家阶段本席 `self.ended=true` 且无需选牌时，默认结束观察并返回 `next=wait`。已进入敌方阶段或显式传入正数 `wait_ms` 时，仍可在预算内等到下一回合。强制选择一旦可操作就会返回。单步结束请求过期或被拒后默认不等下轮。同一 `Deck` 选牌窗仅提前完成按钮变化时，决策号可不变，选牌数仍以当前 `min`、`max` 为准。
 
 成功增量中，`receipts` 可省略逐行的 `status=submitted`、从 1 开始的 `step`、已知名称和两项计数。`observation_seq` 表示这一步已观察到，单纯提交不代表生效。`ref` 对应提交前的候选。常规回执省略内部编号和耗时。已确认提交但效果不明时保留 `effect_status=unknown` 和实得证据，省略常规请求号。未确认、快照不可用或迟到的回执保留核对依据，已在 `verification` 展开的证据只列一次。`submitted_count` 是已提交数，`observed_count` 是已观察数。`stopped_at` 标记中断位置，`not_attempted` 是未发送的步骤。看到 `partial` 不要从头重放。若本次 `next=act`，按新窗口重新决策。已提交的卡牌可能仍在演出，`effect_status=unknown` 不证明没有生效。默认等待和 `wait_ms=0` 的区别见[交互设计](design.md#减少重复读取)。
 
@@ -77,6 +79,8 @@ stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是
 地图的 `map_nodes` 是从节点 `slot` 到显示文字 `text` 的映射，按键合并。只有获授权的调试房主可选遭遇。多个 `choose_encounter` 共用的目标列表放在 `encounter_targets`，优先采用候选自身的 `targets`。末步选择遭遇后默认等下一次决策，最多 2 秒。
 
 离店后和地图生成时，`until_decision=true` 忽略房主余额及节点变化，即使顶栏还允许开牌组、卸装或出售普通遗物。新出现的 `map_ready`、本席新决策、社交和控制权变化仍能唤醒。AI 避免购买、装备开战施加混乱的《死灵之书》(`relic_63`)，固定奖励照领。首次可出售时唤醒，优先按本窗 `sell_relic` 报价单步换钱。牌组分解会扣款。
+
+`map_ready` 的 `submitted` 表示原版已发出准备请求。等待期间 `waiting_for_team=true`，按 `next=wait` 等待同一地图确认即可。按钮未发出请求时返回 `stale`。超时不能作为转场确认，也不应补点准备。
 
 下表每行独立，每批最多 8 步。示例短号代表该次面板的实际候选，客户端应抄当前行的 `ref`。跨面板只允许列明的后续步骤。
 
@@ -102,11 +106,34 @@ stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是
 {"phase":"modal","confirmation":"你的遗物数量已达上限，购买会自动放入仓库，是否购买","actions":{"confirm":[{"ref":"confirm1","price":298,"item":{"definition_id":"relic_4"},"destination":"unequipped"}],"cancel":[{"ref":"cancel1"}]}}
 ```
 
-`sell_relic` 仍按菜单 `price` 提交。营地的幸运加成可能只影响标价。若两区都已移除原实例，可从本席余额读出 `money_delta`，与标价不同时返回 `price_delta = money_delta - price`。实收与预期不符或证据不足时 `effect_status=unknown`，不要重发。假设出售前有 830 金，下面的回执节选对应[模拟快照](example-state.json)中的 970 金余额。
+`sell_relic` 仍按菜单 `price` 提交。营地的幸运加成可能只影响标价。若两区都已移除原实例，可从本席余额读出 `money_delta`，与标价不同时返回 `price_delta = money_delta - price`。实收与预期不符或证据不足时 `effect_status=unknown`，不要重发。假设出售前有 830 金，以下示例出售后为 970 金。
 
 ```json
 {"kind":"sell_relic","price":187,"expected_gain":140,"money_delta":140,"price_delta":-47,"effect_status":"observed"}
 ```
+
+<a id="private-storage"></a>
+
+## 休息室的虚拟私库
+
+本机 AI 在休息室用 `open_relics` 打开个人背包。`private_storage` 有变化时整段替换。下例节选卡牌页，主牌已满，取出的牌会进入备选区。
+
+```json
+{"phase":"relics","private_storage":{"tab":"cards","card_taken":false,"relic_taken":false,"withdrawals_left":5},"actions":{"take_private_card":[{"ref":"pc1","destination":"reserve","stock_count":315}],"withdraw_private_money":[{"ref":"withdraw_private_money","uses":5,"expected_gain":500}]}}
+```
+
+用 `lookup_game(query="卡牌", private_storage=true)` 列出本页虚拟候选，或用名称、ID、效果检索。每页 8 项，分页用 `offset=8` 等。查询只读，不推进增量基线。即使 `get_state(raw=true)` 也只附虚拟候选数量。未领席、切错页、没有可取机会或存在待核实操作时，查询返回空列表。
+
+1. 确认无锋重刃在候选内，向本窗 `act` 提交 `steps=[{"ref":"pc1","target":"card_4"}]`。核对 `received` 和 `card_taken`。真实库存行没有 `stock_count`，只传该行 `ref`。
+2. 用 `open_relics` 切到遗物页，查 `lookup_game(query="风之灵", private_storage=true)`。若新窗口的虚拟库存行是 `pr1`，可提交 `steps=[{"ref":"pr1","target":"relic_1"}]`。每局一张牌和一件遗物，真实与虚拟库存共用次数。
+3. 有取款动作时单独提交 `steps=["withdraw_private_money"]`。假设本席仍有 5 次，倍率为 100%，本次到账 500 金，剩余 0 次。[后续战斗快照](example-state.json)的 `self.money` 为 1470，`self.equipped_relics` 含风之灵。若次数或金额与预估不符，回执为 `effect_status=unknown`，先核实，不重发。
+
+离线测量使用本机 Build `27755940` 含 DLC 的筛选候选，模拟已领席的单页窗口，经 MCP 2.3.0 stdio 读取。以 `o200k_base` 分别统计文本和紧凑结构化 JSON，两种口径相同。下表合计含一次面板和一次 8 项检索，无需额外调用 `get_state` 或 `get_definitions`。最后一列是假设在面板直接附上全部 ID 的开销，还未包含说明。
+
+| 样本 | 面板 | 首次检索 | 文本合计 | 结构化合计 | 附全部 ID 的面板 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 卡牌 315 张 | 239 | 472 | 711 | 711 | 1,922 |
+| 遗物 165 件 | 245 | 280 | 525 | 525 | 1,331 |
 
 <a id="social"></a>
 
@@ -124,10 +151,24 @@ stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是
 
 | 工具 | 默认内容 | 展开方式 |
 | --- | --- | --- |
-| `get_state` | `next=claim` 只给领席所需字段，其余返回完整常规快照 | `raw=true` 在领席前展开常规字段，不附 `raw`。连接且领席后附本席原始动作、手牌、技能、选牌及可用的局、存档、战斗和决策编号 |
+| `get_state` | `next=claim` 只给领席所需字段，其余返回完整常规快照 | `raw=true` 在领席前展开常规字段，不附 `raw`。连接且领席后附本席原始动作、手牌、技能、选牌及可用的局、存档、战斗和决策编号。虚拟库存只列数量 |
 | `get_build` | 当前构筑、启用包和说明。普通同类牌及祝福计数，铭刻等特殊实例保留 | `details=true` 展开当前和开局构筑、逐项实例 |
 | `get_history` | 按回合和席位列提交、执行和焚毁数，附战果、中断和未匹配提交 | `details=true` 查原文，`battle_number`、`round` 筛选，`source` 和 `seq` 定位 |
 | `lookup_game`、`get_definitions` | 宽搜命中摘要，精确 ID 查规则或批查定义 | `details=true` 展开包内清单、行动池与 `related_terms` |
+
+<a id="battle-0110"></a>
+
+## 0.11.0 战斗增量离线对照
+
+以三席通关所用的 0.11.0 包为基线，用 MCP 2.3.0 和 `o200k_base` 分别统计文本及紧凑结构化 JSON。手牌样本用展示层编码一帧四张牌及两次移位增量，覆盖两张同面牌、目标变化及只剩引用行。提示样本用 stdio 服务模拟「悲悯」可用和敌方持有「结构防护」，第四次调用特意重读全量以检查重建。正常连续帧无需补查状态或定义。
+
+| 样本 | 帧数 | 文本 token | 结构化 token |
+| --- | ---: | ---: | ---: |
+| 有现场牌面 | 3 | 245 → 230 | 245 → 230 |
+| 缺少现场效果文字 | 3 | 284 → 228 | 284 → 228 |
+| 两项原版机制提示，含全量重读 | 4 | 551 → 690 | 551 → 690 |
+
+「悲悯」提示预览可能沿用旧目标，出牌时基础伤害和自伤按所选目标重算。「结构防护」提示最后一层复活时会移除限伤。首次同时出现两条提示增加 81 token，后续仅生命变化的增量保持 39 token。常驻 `INSTRUCTIONS` 单独计量，由 595 增至 602 token。
 
 <a id="shop-0100"></a>
 

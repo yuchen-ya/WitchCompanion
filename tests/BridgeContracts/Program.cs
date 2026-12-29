@@ -8,6 +8,7 @@ var directory = Directory.CreateTempSubdirectory("WitchCompanion-");
 try
 {
     Camp();
+    PrivateWithdrawals();
     CardCosts();
     DeckSelection();
     ShopRelics();
@@ -18,6 +19,8 @@ try
     ResumeAdventure(new SessionFiles(directory.FullName), directory.FullName);
     LockedJournal(new SessionFiles(directory.FullName), directory.FullName);
     NativeParty(directory);
+    if (OperatingSystem.IsWindows()) RoomDlcContracts.Run();
+    PrivateStockContracts.Run();
     CopyMcpSetup(directory);
     WorkshopPreparation(directory);
 }
@@ -142,6 +145,10 @@ static void WorkshopPreparation(DirectoryInfo directory)
     Require(!setup.Prepared(), "Accepted a same-version workspace missing the decision view module");
     File.WriteAllText(Path.Combine(scripts, "companion_compact.py"), "");
     Require(setup.Prepared(), "Restoring the missing decision view module did not restore readiness");
+    var managed = Directory.CreateDirectory(Path.Combine(project, WorkshopSetup.GameName + "_Data", "Managed"));
+    File.WriteAllText(Path.Combine(managed.FullName, "Witch.dll"), "");
+    File.SetLastWriteTimeUtc(Path.Combine(root, "workshop-ready.txt"), DateTime.UtcNow.AddMinutes(-1));
+    Require(!setup.Prepared(), "Accepted AI copies predating the host's DLC implementation");
     Console.WriteLine("Workshop MCP workspace readiness passed");
 }
 
@@ -184,6 +191,33 @@ static void Camp()
     window.Refresh("camp", actions);
     Require(window.Check(command, actions) == "stale", "Reordered over a manual equipment change");
     Console.WriteLine("Camp food, card capacity and equipped relic order passed");
+}
+
+static void PrivateWithdrawals()
+{
+    var role = new RoleTable { Money = 30, MoneyMultiplier = 125, SafeBoxGetMoneyCount = 5 };
+    var box = new SafeBoxUI(role);
+    var profile = Singleton<GameRuntimeData>.Instance;
+    profile.Money = 47;
+    var quote = CampRules.Withdrawal(role);
+    Require(quote == (5, 625) && CampRules.Withdraw(box, role, quote.uses, quote.gain)
+        && role.Money == 655 && role.SafeBoxGetMoneyCount == 0 && profile.Money == 47 && box.DisplayedBalance == 47,
+        "Private withdrawal lost the money multiplier, used real savings or changed the vault display");
+    Require(CampRules.Withdrawal(role) == (0, 0), "Reopening the vault offered spent withdrawals");
+    role.SafeBoxGetMoneyCount = 3;
+    role.Money = int.MaxValue - 160;
+    quote = CampRules.Withdrawal(role);
+    Require(quote == (2, 159) && CampRules.Withdraw(box, role, quote.uses, quote.gain)
+        && role.SafeBoxGetMoneyCount == 1 && CampRules.Withdrawal(role) == (0, 0),
+        "Withdrawal wasted an allowance at the wallet limit");
+    role.Money = 0;
+    role.MoneyMultiplier = 0;
+    Require(CampRules.Withdrawal(role) == (0, 0), "A zero-gain withdrawal was offered");
+    role.Money = int.MaxValue - 140;
+    role.MoneyMultiplier = 50;
+    role.SafeBoxGetMoneyCount = 3;
+    Require(CampRules.Withdrawal(role) == (2, 139), "Missed the native clamp before the second credit");
+    Console.WriteLine("Private vault allowance, proceeds and balance isolation passed");
 }
 
 static void NativeParty(DirectoryInfo root)
@@ -336,10 +370,11 @@ static void OfferCard(int cost, params string[] targets)
 
 static void RunTests(SessionFiles files, string root)
 {
-    const string run = "test-run";
+    string run = "test-run";
     const string session = "test-session";
     var driver = new CompanionDriver();
-    driver.StartSession(new(), root, session, isCompanion: true);
+    var seat = new Seat(true, false);
+    driver.StartSession(new(), root, session, isCompanion: true, nativeSeat: seat);
     var update = typeof(CompanionDriver).GetMethod("Update", BindingFlags.NonPublic | BindingFlags.Instance)!
         .CreateDelegate<Action>(driver);
 
@@ -587,6 +622,27 @@ static void RunTests(SessionFiles files, string root)
     Require((string?)skillSelection["selection"] == "Deck" &&
         (string?)skillSelection["actions"]!.Single()["kind"] == "choose_cards",
         $"Skill selection was not published on the next frame: {skillSelection}");
+
+    var pick = Command("choose_cards");
+    pick["instance_ids"] = new JArray("d");
+    var liveChoice = Battle.Offers.Single();
+    liveChoice["min"] = 0;
+    liveChoice["early_finish"] = true;
+    Send(pick, "submitted");
+    Require((string?)Battle.Plays.Last()["instance_ids"]!.Single() == "d",
+        "The exit button becoming clickable invalidated the same card choice");
+    var skip = Command("choose_cards");
+    skip["instance_ids"] = new JArray();
+    liveChoice["min"] = 1;
+    liveChoice["early_finish"] = false;
+    Send(skip, "rejected");
+    var previousDeck = Command("choose_cards");
+    previousDeck["instance_ids"] = new JArray("c");
+    driver.Fight.DeckOpenedFrame++;
+    Send(previousDeck, "stale");
+    Require(Battle.Plays.Count(p => (string?)p["kind"] == "choose_cards") == 1,
+        "An unavailable exit or a recycled deck selector accepted an old command");
+
     driver.Fight.Selection = null;
     OfferCard(1, "m2");
     Frame(0.016f);
@@ -682,6 +738,71 @@ static void RunTests(SessionFiles files, string root)
     Adventure.AtSettlement = false;
     Console.WriteLine("PASS: separate confirmations before leaving the final settlement");
     Console.WriteLine("PASS: seat permissions, target changes, one-shot commands, card cost and shop price");
+
+    void ClaimMap()
+    {
+        driver.Journey.Map = new object();
+        Frame();
+        var reclaim = Command("claim_seat");
+        reclaim["mcp_protocol"] = "act/2";
+        Send(reclaim, "ok");
+        Require((string?)State()["actions"]!.Single()["kind"] == "map_ready",
+            "A previous map blocked the new session");
+    }
+
+    var journey = driver.Journey;
+    ClaimMap();
+    journey.ClickNext = () =>
+    {
+        journey.MapReady.Confirm(journey.Map!);
+        journey.MapReady.Requested(); // The after-hook runs after a synchronous confirmation.
+        journey.Map = null;
+    };
+    Send(Command("map_ready"), "submitted");
+    Require((string?)State()["phase"] == "shop", "A synchronous confirmation left the map pending");
+    journey.Map = new object();
+    Frame();
+    journey.ClickNext = () => { }; // TryContinue returned before RequestNextMap.
+    Send(Command("map_ready"), "stale");
+    Require(State()["waiting_for_team"] == null && State()["actions"]!.HasValues,
+        "A skipped click was mistaken for a request");
+    int requests = 0;
+    journey.ClickNext = () =>
+    {
+        requests++;
+        journey.MapReady.Requested();
+    };
+    var map = journey.Map!;
+    var ready = Command("map_ready");
+    Send(ready, "submitted");
+    ready["request_id"] = Guid.NewGuid().ToString("N");
+    Send(ready, "stale");
+    journey.Map = null;
+    journey.MapReady.Confirm(new object());
+    Frame(30);
+    Require(requests == 1 && State().Value<bool>("waiting_for_team") && !State()["actions"]!.HasValues &&
+        State()["decision_id"]!.Type == JTokenType.Null, "A timeout, another window or a retry bypassed map confirmation");
+    journey.MapReady.Confirm(map);
+    Frame();
+    Require((string?)State()["owner"] == "agent" && (string?)State()["actions"]!.Single()["kind"] == "buy",
+        "The delayed map confirmation did not unlock the next panel for the same owner");
+
+    journey.Map = new object();
+    Frame();
+    Send(Command("map_ready"), "submitted");
+    seat.Connected = false;
+    Frame();
+    seat.Connected = true;
+    ClaimMap();
+    Send(Command("map_ready"), "submitted");
+    var previousMap = journey.Map!;
+    run = "new-run";
+    ClaimMap();
+    Send(Command("map_ready"), "submitted");
+    journey.MapReady.Confirm(previousMap);
+    Frame();
+    Require(State().Value<bool>("waiting_for_team"), "A previous run confirmed a new map request");
+    Console.WriteLine("PASS: guarded, delayed and one-shot map readiness across disconnects and run changes");
 }
 
 static void HostDebug(SessionFiles files, string root)
