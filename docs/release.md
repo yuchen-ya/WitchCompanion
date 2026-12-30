@@ -11,7 +11,8 @@
 1. 对照 [ModConfig.json](../ModPackage/WitchCompanion/ModConfig.json)、更新日志、安装说明与工坊正文核对版本。按[贡献指南](../CONTRIBUTING.md)从干净源码提取资料并完成构建、契约、stdio、HTTP 和知识库检查。
 2. 在同一 PowerShell 会话执行 `./scripts/package-workshop.ps1 -GameDirectory $game`。脚本只编译和打包，每次创建独立的 `build/workshop/版本-时间戳/`。
 3. 核对 `WitchCompanion/` 中的 **17 个文件**。根目录含配置、图标、安装说明、[接入指南](../AGENT_SETUP.md)和项目许可。`Scripts/` 只含 `Entry.dll`，`Setup/` 包含八个脚本、战斗规则、Mono.Cecil 及[许可](../scripts/Mono.Cecil.LICENSE.txt)。
-4. 工坊正文、更新说明、封面和六张预览都留在上传目录之外。正文取自脚本输出的 `创意工坊正文.txt`，更新说明概述随机掉落、旧档整备和私库修复，附上[升级步骤](workshop-install.md#upgrade)。
+4. [工坊正文](workshop-page.txt)只保留最新一版的更新说明和[升级步骤](workshop-install.md#upgrade)。每次发布替换上一个版本的更新段落，历史记录留在 Steam「改动说明」和 [CHANGELOG.md](../CHANGELOG.md)。
+5. 正文取自脚本输出的 `创意工坊正文.txt`。正文、更新说明、封面和六张预览都留在上传目录之外。
 
 ## GitHub
 
