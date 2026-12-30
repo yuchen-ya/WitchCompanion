@@ -28,7 +28,7 @@ class KnowledgeTest(unittest.IsolatedAsyncioTestCase):
         result = json.loads(output)
         self.assertEqual(set(result["definitions"]), {
             "card_1", "card_2", "card_4", "career_1", "career_14", "careercard_18", "careercard_19",
-            "relic_1", "enemy_10001", "enemycard_defence", "buff_toxin",
+            "relic_24", "enemy_10001", "enemycard_defence", "buff_toxin",
         })
         self.assertEqual(result["missing"], [])
 

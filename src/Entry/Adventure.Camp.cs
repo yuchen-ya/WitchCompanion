@@ -14,7 +14,8 @@ namespace WitchCompanion;
 internal sealed partial class Adventure
 {
     private int foodChangeFrame = -1;
-    private bool usePrivateStock;
+    private bool nativeAi;
+    private HashSet<string>? permanentEvolutions;
     private SafeBoxUI? stockWindow;
     private List<string>? stockCards;
     private List<string>? stockRelics;
@@ -126,6 +127,7 @@ internal sealed partial class Adventure
                 option["destination"] = "warehouse";
             }
             if (card && (!data.Vars.TryGetValue("Tag", out var tags) || tags.Contains("Eternal"))) continue;
+            if (!CanCarryItem(data, card)) continue;
             string kind = take ? (card ? "take_shared_card" : "take_shared_relic") : (card ? "share_card" : "share_relic");
             Offer(kind, item.TryMove, option);
         }
@@ -140,7 +142,7 @@ internal sealed partial class Adventure
             ["card_taken"] = role.GetCardInBack, ["relic_taken"] = role.GetRelic
         };
         state["private_storage"] = panel;
-        if (usePrivateStock)
+        if (nativeAi)
         {
             panel["withdrawals_left"] = role.SafeBoxGetMoneyCount;
             var (uses, gain) = CampRules.Withdrawal(role);
@@ -155,7 +157,7 @@ internal sealed partial class Adventure
         if (destination == null) return;
         var storage = cards ? box.cardBox : box.relicBox;
         string kind = cards ? "take_private_card" : "take_private_relic";
-        if (usePrivateStock && storage.gameObject.activeInHierarchy)
+        if (nativeAi && storage.gameObject.activeInHierarchy)
         {
             if (stockWindow != box)
             {
@@ -173,6 +175,7 @@ internal sealed partial class Adventure
             if (item.safeBoxUI != box || item.transform.parent != storage || item.InBackPack || !item.hasInBack ||
                 item.isDrag || item.ItemType != (cards ? "Card" : "Relic") || data == null ||
                 string.IsNullOrEmpty(data.InstanceID) || Singleton<GameConfigManager>.Instance.Dlc.IsBlockedItem(data)) continue;
+            if (!CanCarryItem(data, cards)) continue;
             var option = BuildSnapshot.Definition(data);
             option["name"] = item.itemName;
             option["destination"] = destination;
@@ -180,13 +183,27 @@ internal sealed partial class Adventure
         }
     }
 
-    private static List<string> StockIds(bool cards)
+    // Old runs and real vaults can still contain items from unlockall's expanded pools.
+    private bool CanCarryItem(DataConfig item, bool card)
+    {
+        if (!nativeAi) return true;
+        var config = Singleton<GameConfigManager>.Instance;
+        string id = item.data["Id"];
+        if (!config.NativeIds.Contains(id)) return true;
+        bool locked = config.LockedIds.Contains(id);
+        return PrivateStock.CanKeep(id, card, locked, card && locked && PermanentEvolutions(config).Contains(id));
+    }
+
+    private HashSet<string> PermanentEvolutions(GameConfigManager config) =>
+        permanentEvolutions ??= PrivateStock.PermanentEvolutionTargets(
+            config.GetTable(DataType.Card).dataDic.Values.Where(row => config.NativeIds.Contains(row["Id"])));
+
+    private List<string> StockIds(bool cards)
     {
         var config = Singleton<GameConfigManager>.Instance;
         var profile = Singleton<GameRuntimeData>.Instance;
         var rows = config.GetTable(cards ? DataType.Card : DataType.Relic).Getlines();
-        var evolutions = cards ? PrivateStock.PermanentEvolutionTargets(
-            rows.Where(row => config.NativeIds.Contains(row["Id"]))) : null;
+        var evolutions = cards ? PermanentEvolutions(config) : null;
         var ids = new List<string>(rows.Count);
         foreach (var row in rows)
         {

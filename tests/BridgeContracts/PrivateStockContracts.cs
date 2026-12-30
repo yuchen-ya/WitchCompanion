@@ -10,8 +10,10 @@ internal static class PrivateStockContracts
             ["Rarity"] = "3", ["Type"] = "", ["Expend"] = "0", ["PackBelong"] = "cardpack_18"
         };
         Check(PrivateStock.Eligible(card, true, false, false), "An ordinary zero-cost card in another pack was omitted");
-        Check(!PrivateStock.Eligible(new Dictionary<string, string>(card) { ["Id"] = "SpellCard_16" }, true, true, false),
-            "An automatically unlocked combat-only spell entered the vault");
+        foreach (string id in new[] { "careercard_9", "SpellCard_18", "SpellCard_16", "SpellCard_19" })
+            Check(!PrivateStock.CanKeep(id, true, true, false) &&
+                !PrivateStock.Eligible(new Dictionary<string, string>(card) { ["Id"] = id }, true, true, false),
+                $"{id} could be carried from a legacy inventory or the virtual vault");
         Check(!PrivateStock.Eligible(new Dictionary<string, string>(card) { ["Id"] = "careercard_1" }, true, false, false) &&
             !PrivateStock.Eligible(new Dictionary<string, string>(card) { ["Id"] = "nocard_1" }, true, false, false),
             "A career skill or generated card entered the vault");
@@ -35,6 +37,10 @@ internal static class PrivateStockContracts
             ["Id"] = "relic_24", ["Name"] = "遗物", ["Icon"] = "Icon/Relic/遗物", ["Rarity"] = "4"
         };
         Check(PrivateStock.Eligible(relic, false, true, false), "A relic sold directly to the vault was omitted");
+        Check(PrivateStock.CanKeep("CrowdFundingRelic_13", false, true, false) &&
+            !PrivateStock.CanKeep("relic_23", false, true, false) &&
+            !PrivateStock.Eligible(new Dictionary<string, string>(relic) { ["Id"] = "CrowdFundingRelic_29" }, false, true, false),
+            "A fixed relic was blocked or an unavailable or self-replacing relic could be carried");
         Check(!PrivateStock.Eligible(new Dictionary<string, string>(relic) { ["Rarity"] = "7" }, false, false, false),
             "An item with a nonstandard reward rarity entered the vault");
         Console.WriteLine("Private stock eligibility passed");

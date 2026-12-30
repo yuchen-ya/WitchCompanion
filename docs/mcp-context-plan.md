@@ -96,6 +96,14 @@ stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是
 
 牌组中，同一实例有多个操作时，`same_card_as` 指向同卡的另一行，重复的名称和定义编号从该行读取。按本行 `ref` 操作，价格也只看本行。`deck_blockers` 可把相同限制合并，同组 `card_refs` 对应的卡受此限制。完全没有操作的卡仍保留 `instance_id`。
 
+<a id="legacy-deck"></a>
+
+旧档备选区可能留有战斗合成牌。下例中的「弑神武装」受 `move=protected` 限制，主牌有空位也不能移入。`d1` 是分解操作的短号。是否允许移除看 `remove` 和实际候选。
+
+```json
+{"phase":"deck","actions":{"decompose_card":[{"ref":"d1","zone":"reserve","price":20,"name":"弑神武装","id":"SpellCard_18"}],"other":["close_deck"]},"deck_blockers":[{"zone":"reserve","move":"protected","card_refs":["d1"]}]}
+```
+
 已有构筑说明在开组和翻牌之间沿用，新增或消失的定义随增量更新。可领取的牌面在 `actions.choose_reward`，未合并的牌在 `card_reward.candidates`，按 `slot` 识别原位置。备选满时先看翻开的牌，再决定是否腾位，关窗后重读原组、容量和新候选。回执中的 `received`、`destination`、数量和余额用于核实入账。证据不足时再用 `get_build(details=true)` 核对。`skip_reward` 需房主当局明确授权。
 
 商店的可买行在 `actions.buy`。已合并的商品不再重复列在 `shop.items`，其余库存保留原 `slot`。预览、购买、确认、出售和铭刻分开提交。铭刻面板共用 `enchantment`，按行提交 `ref` 和 `price`，仅选中牌的实例号随提交回执返回。
@@ -125,15 +133,19 @@ stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是
 用 `lookup_game(query="卡牌", private_storage=true)` 列出本页虚拟候选，或用名称、ID、效果检索。每页 8 项，分页用 `offset=8` 等。查询只读，不推进增量基线。即使 `get_state(raw=true)` 也只附虚拟候选数量。未领席、切错页、没有可取机会或存在待核实操作时，查询返回空列表。
 
 1. 确认无锋重刃在候选内，向本窗 `act` 提交 `steps=[{"ref":"pc1","target":"card_4"}]`。核对 `received` 和 `card_taken`。真实库存行没有 `stock_count`，只传该行 `ref`。
-2. 用 `open_relics` 切到遗物页，查 `lookup_game(query="风之灵", private_storage=true)`。若新窗口的虚拟库存行是 `pr1`，可提交 `steps=[{"ref":"pr1","target":"relic_1"}]`。每局一张牌和一件遗物，真实与虚拟库存共用次数。
-3. 有取款动作时单独提交 `steps=["withdraw_private_money"]`。假设本席仍有 5 次，倍率为 100%，本次到账 500 金，剩余 0 次。[后续战斗快照](example-state.json)的 `self.money` 为 1470，`self.equipped_relics` 含风之灵。若次数或金额与预估不符，回执为 `effect_status=unknown`，先核实，不重发。
+2. 用 `open_relics` 切到遗物页，查 `lookup_game(query="破损表盘", private_storage=true)`。「破损表盘」有固定入库来源。若结果含 `relic_24` 且虚拟库存行是 `pr1`，可提交 `steps=[{"ref":"pr1","target":"relic_24"}]`。会自行替换的「记忆具现化」已从虚拟候选移除。每局一张牌和一件遗物，真实与虚拟库存共用次数。
+3. 有取款动作时单独提交 `steps=["withdraw_private_money"]`。假设本席仍有 5 次，倍率为 100%，本次到账 500 金，剩余 0 次。[后续战斗快照](example-state.json)的 `self.money` 为 1470，`self.equipped_relics` 含「破损表盘」。若次数或金额与预估不符，回执为 `effect_status=unknown`，先核实，不重发。
 
-离线测量使用本机 Build `27755940` 含 DLC 的筛选候选，模拟已领席的单页窗口，经 MCP 2.3.0 stdio 读取。以 `o200k_base` 分别统计文本和紧凑结构化 JSON，两种口径相同。下表合计含一次面板和一次 8 项检索，无需额外调用 `get_state` 或 `get_definitions`。最后一列是假设在面板直接附上全部 ID 的开销，还未包含说明。
+### 整备与私库的离线开销
+
+用 MCP 2.3.0 stdio 读取已领席的模拟窗口，以 `o200k_base` 分别统计响应文本和紧凑结构化 JSON。两种口径相同，无需相加。上面的[旧档样本](#legacy-deck)只放一张备选牌。旧版允许移入、分解和关窗，完整面板为 181 / 181 token。修复后移除移牌动作，增加限制及提示，变为 222 / 222 token。一次读取即可识别限制和分解报价。
+
+私库使用 Build `27755940` 含 DLC 的候选，面板只提供虚拟取物、取款和关窗。合计包括一次面板和一次 8 项检索，无需补查 `get_state` 或 `get_definitions`。最后一列估算用全部 ID 替换 `stock_count` 的面板开销。用同一面板复测旧版 165 件遗物时，面板和首次检索的开销与修复后相同。
 
 | 样本 | 面板 | 首次检索 | 文本合计 | 结构化合计 | 附全部 ID 的面板 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 卡牌 315 张 | 239 | 472 | 711 | 711 | 1,922 |
-| 遗物 165 件 | 245 | 280 | 525 | 525 | 1,331 |
+| 卡牌 315 张 | 216 | 472 | 688 | 688 | 1,894 |
+| 遗物 164 件 | 221 | 280 | 501 | 501 | 1,294 |
 
 <a id="social"></a>
 

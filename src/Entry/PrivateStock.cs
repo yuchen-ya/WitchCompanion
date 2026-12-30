@@ -5,14 +5,12 @@ namespace WitchCompanion;
 
 internal static class PrivateStock
 {
-    // The AI initialization unlocks progression IDs that never enter a native reward pool.
-    // These locked definitions have separate, permanent sources in the original game.
+    // These definitions have permanent sources outside the native random pool.
     private static readonly HashSet<string> FixedAcquisitions = new(StringComparer.OrdinalIgnoreCase)
     {
         "card_1", "card_2", "card_3", // NormalMapManager.InitRoleTable
         "relic_24", // Outsideshop product 2 directly deposits it in the vault.
         "relic_77", "relic_78", "relic_79", "relic_80", // Events 8 and 19.
-        "CrowdFundingRelic_29", // Event 2013.
         "Crowdfundingcard_13", "CrowdFundingRelic_13", // Relic 12 grants both in its acquisition script.
         "Crowdfundingcard_50", // Relic 61 acquisition script.
         "CrowdFundingRelic_69" // Relics 64, 66 and 67 combine into it.
@@ -30,6 +28,13 @@ internal static class PrivateStock
         return targets;
     }
 
+    internal static bool CanKeep(string id, bool cards, bool lockedByDefault, bool permanentEvolution)
+    {
+        if (cards && (id.StartsWith("careercard_", StringComparison.OrdinalIgnoreCase) ||
+            id.StartsWith("nocard_", StringComparison.OrdinalIgnoreCase))) return false;
+        return !lockedByDefault || FixedAcquisitions.Contains(id) || (cards && permanentEvolution);
+    }
+
     internal static bool Eligible(IReadOnlyDictionary<string, string> row, bool cards, bool lockedByDefault,
         bool permanentEvolution)
     {
@@ -39,10 +44,7 @@ internal static class PrivateStock
             !row.TryGetValue("Icon", out var icon) || string.IsNullOrWhiteSpace(icon) ||
             row.TryGetValue("Tag", out var tags) && tags.Contains("Eternal")) return false;
 
-        if (cards && (id.StartsWith("careercard_", StringComparison.OrdinalIgnoreCase) ||
-            id.StartsWith("nocard_", StringComparison.OrdinalIgnoreCase) ||
-            !row.TryGetValue("Expend", out var spend) || !int.TryParse(spend, out int cost) || cost < 0)) return false;
-
-        return !lockedByDefault || (cards && permanentEvolution) || FixedAcquisitions.Contains(id);
+        if (!CanKeep(id, cards, lockedByDefault, permanentEvolution)) return false;
+        return !cards || row.TryGetValue("Expend", out var spend) && int.TryParse(spend, out int cost) && cost >= 0;
     }
 }

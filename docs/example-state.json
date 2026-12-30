@@ -33,7 +33,7 @@
     },
     "equipped_relics": [
       {
-        "definition_id": "relic_1"
+        "definition_id": "relic_24"
       }
     ],
     "hp": 31,
@@ -191,9 +191,9 @@
     "career_14": {
       "name": "赛琳妮"
     },
-    "relic_1": {
+    "relic_24": {
       "kind": "遗物",
-      "name": "风之灵"
+      "name": "破损表盘"
     },
     "card_2": {
       "name": "魔能屏障"

@@ -196,7 +196,9 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 新局准备前，`self.preparation.packs` 列出本席可见卡包及勾选状态。用 `get_definitions(ids, details=true)` 查询各包的 `cards` 和 `relics`。基础包固定，计入 `self.preparation.pack_min`。在 `configure_build` 的 `slot=pack` 候选中，`enable` 表示操作后的目标状态。只提交 `ref`，先开新包再关旧包，每步核对 `selected`。准备后和续档时均不能换包。启程后以 `get_build().enabled_packs` 为准，原版可能自动加入联机包。完整构筑用 `get_build(details=true)` 读取。牌组页保留本席金币、主牌与备选数量和上下限、已装备遗物。
 
-普通模式本机 AI 的职业和卡包范围按[房主本次加载的 DLC](game-api.md#native-room)确定。房主和各席的卡包勾选相互独立。
+普通模式本机 AI 的职业和卡包范围按[房主本次加载的 DLC](game-api.md#native-room)确定。各席独立勾选卡包，普通随机掉落按本席实际启用的卡包和原版解锁条件筛选。私库允许带入其他已解锁卡包中可永久获得的物品。
+
+**旧档整备**　当前源码对本机 AI 的原版物品检查[永久来源](game-api.md#ai-progression)。受限备选牌在 `deck_blockers` 中标为 [`move=protected`](mcp-context-plan.md#legacy-deck)，没有移入主牌的动作。能否分解或出售单独判断。受限遗物不能从备用区装备。真实私库不提供受限物品的取出动作，共享仓库也不提供对应的交入或取出动作。即使物品仍列在 `warehouse.items` 中，也只能提交当前 `actions` 里的操作。
 
 ### 从奖励页到实际入组
 

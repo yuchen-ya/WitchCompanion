@@ -46,6 +46,8 @@
 
 ## 从源码安装
 
+当前源码包含[尚未发布的掉落和旧档整备修复](CHANGELOG.md#未发布)。加回队友时，AI 会自动清理影响随机掉落的旧解锁标记，保留本局已有物品。
+
 关闭游戏，备份存档，停用工坊版。另需 PowerShell 7.2+、.NET 10 SDK 和全局工具 `ilspycmd`（`dotnet tool install --global ilspycmd`）。在仓库根目录运行以下命令。
 
 ```powershell

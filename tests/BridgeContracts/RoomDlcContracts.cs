@@ -28,12 +28,36 @@ internal static class RoomDlcContracts
         var offline = RoomDlc.Receive(session, host, 1, 7777);
         Check(offline != null && !config.Dlc.IsBlocked("career") && !config.Dlc.IsBlocked("pack"),
             "The authorized seat missed the host's career or card pack");
-        RoomDlc.UnlockBaseProgression(offline);
-        Check(Commands.Unlocked.SetEquals(["base"]), "Room DLC changed permanent progression");
+        CheckProgression(offline);
         config.Load(false);
         Check(RoomDlc.Receive(session, host, 1, 7777) == null && config.Dlc.IsBlocked("career"),
             "A consumed DLC offer survived a restart");
+        CheckProgression(null);
         Console.WriteLine("Room DLC and isolated progression passed");
+    }
+
+    private static void CheckProgression(DlcContent? offline)
+    {
+        var config = Singleton<GameConfigManager>.Instance;
+        string[] preparation = ["career_3", "cardpack_18", "Partner_10002", "Hard_13"];
+        config.BoughtTimepiece = false;
+        Commands.Unlocked.Clear();
+        RoomDlc.UnlockBaseProgression(offline);
+        Check(Commands.Unlocked.SetEquals(preparation),
+            "AI progression unlocked random drops or persisted room DLC");
+
+        // Older AI profiles saved unlockall grants alongside unrelated unlocks.
+        foreach (var type in new[] { DataType.Card, DataType.Relic, DataType.Bless })
+            Commands.Unlocked.UnionWith(config.GetTable(type).LockedIds);
+        RoomDlc.UnlockBaseProgression(offline);
+        Check(Commands.Unlocked.SetEquals([.. preparation, "mod_card"]),
+            "Legacy drop grants survived, or another mod's unlock was removed");
+
+        config.BoughtTimepiece = true;
+        Commands.Unlocked.Add("relic_24");
+        RoomDlc.UnlockBaseProgression(offline);
+        Check(Commands.Unlocked.SetEquals([.. preparation, "mod_card", "relic_24"]),
+            "A legitimate outside-shop relic unlock was lost");
     }
 
     private static void Check(bool condition, string message)
@@ -56,15 +80,39 @@ namespace Steamworks
     }
 }
 
-internal enum DataType { BuyItems }
-internal class GameConfigData;
+internal enum DataType { BuyItems, Card, Relic, Bless, Career, CardPack, Partner, Hard }
+internal class GameConfigData
+{
+    public HashSet<string> LockedIds = [];
+}
 
 internal class GameConfigManager
 {
-    private readonly Dictionary<DataType, GameConfigData> _tables = new() { [DataType.BuyItems] = new() };
+    private readonly Dictionary<DataType, GameConfigData> _tables = new()
+    {
+        [DataType.BuyItems] = new(),
+        [DataType.Card] = new() { LockedIds = ["careercard_9", "SpellCard_18", "SpellCard_16", "SpellCard_19", "nocard_1", "mod_card"] },
+        [DataType.Relic] = new() { LockedIds = ["relic_24", "relic_77", "CrowdFundingRelic_13"] },
+        [DataType.Bless] = new() { LockedIds = ["blessing_37", "blessing_101", "CrowdfundingBlessing_8"] },
+        [DataType.Career] = new() { LockedIds = ["career_3", "alternate"] },
+        [DataType.CardPack] = new() { LockedIds = ["cardpack_18", "pack"] },
+        [DataType.Partner] = new() { LockedIds = ["Partner_10002"] },
+        [DataType.Hard] = new() { LockedIds = ["Hard_13"] }
+    };
     public DlcContent Dlc { get; private set; } = null!;
-    public string[] LockedIds => ["base", "skill", "alternate"];
-    public GameConfigManager() => Load(false);
+    public HashSet<string> NativeIds { get; }
+    public bool BoughtTimepiece;
+    public GameConfigData GetTable(DataType type) => _tables[type];
+    public GameConfigManager()
+    {
+        NativeIds = _tables.Values.SelectMany(table => table.LockedIds).ToHashSet();
+        NativeIds.Remove("mod_card");
+        Load(false);
+    }
+    public void BuySave()
+    {
+        if (BoughtTimepiece) Commands.unlock("relic_24");
+    }
     public void Load(bool installed) => Dlc = new DlcContent(installed, _tables);
 }
 
@@ -73,17 +121,12 @@ internal class DlcContent(bool installed, IReadOnlyDictionary<DataType, GameConf
     public const uint AppId = 1;
     public IReadOnlyCollection<string> GrantedIds { get; } =
         installed && tables.ContainsKey(DataType.BuyItems) ? ["career", "pack"] : [];
-    public bool IsBlocked(string id) => id != "base" && GrantedIds.Count == 0;
+    public bool IsBlocked(string id) => GrantedIds.Count == 0 && id is "career" or "pack" or "skill" or "alternate";
 }
 
 internal static class Commands
 {
     internal static readonly HashSet<string> Unlocked = [];
     public static void unlock(string id) => Unlocked.Add(id);
-    public static void unlockall()
-    {
-        var config = Singleton<GameConfigManager>.Instance;
-        foreach (var id in config.LockedIds)
-            if (!config.Dlc.IsBlocked(id)) unlock(id);
-    }
+    public static void lockitem(string id) => Unlocked.Remove(id);
 }

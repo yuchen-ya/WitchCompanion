@@ -2,7 +2,7 @@
 
 [项目首页](../README.md) · [技术设计](design.md) · [验收场景](playtest.md)
 
-核对对象为本机 Steam 版（App ID `3709430`）的游戏程序集、界面与配置资源。以 Build `27595138` 为基线，2026-12-28 对照 Build `27728236` 复核。[实测进度另列](playtest.md)。
+核对对象为本机 Steam 版（App ID `3709430`）的游戏程序集、界面与配置资源。以 Build `27595138` 为基线，2026-12-28 对照 Build `27728236` 复核。房间 DLC、[随机掉落与私库](playtest.md#ai-drops)另在 Build `27755940` 上核对。
 
 ## 0.8.2 兼容性检查
 
@@ -57,7 +57,15 @@ RuntimeGameplayAutomationService.GetLegalActions()
 
 副本通过独立存档和离线检查后，在 `GameConfigManager.Init` 加载 Mod 的阶段使用本机原版表构建本次进程的 `DlcContent`。后续由原版执行 `ApplyToLists` 和 `LockedIds.ExceptWith(GrantedIds)`，职业、卡包、准备和续档沿用原版检查。`CardPackUI` 仍按各自档案保存勾选偏好。更改 Steam DLC 状态后要重启游戏并重新添加队友。
 
-**离线 AI 的局外进度**　原生联机 AI 在主菜单、连接房主前解锁本体进度。未同步 DLC 时沿用原版 `Commands.unlockall()`。同步时按副本原有的离线 `Dlc.IsBlocked` 过滤 `LockedIds`，仅对本体允许的项目调用 `Commands.unlock`，防止 DLC 技能和变身形态进入永久解锁集合。`GameEntryUI.ShowCareer` 在 `playCount=0` 时仅列首个职业，因此只将零局 AI 的计数置为 1。真人房主和调试双端不执行这段初始化。
+<a id="ai-progression"></a>
+
+**离线 AI 的局外进度**　[Seat.Initialize](../src/Entry/Seat.cs) 在主菜单、连接房主前调用 [RoomDlc.UnlockBaseProgression](../src/Entry/RoomDlc.cs)。当前源码只自动解锁原版职业、伙伴、卡包和难度选项，按副本原有的离线 `Dlc.IsBlocked` 排除房间临时授权。`GameEntryUI.ShowCareer` 在 `playCount=0` 时仅列首个职业，因此只将零局 AI 的计数置为 1。真人房主和调试双端不执行这段初始化。
+
+**随机掉落**　原版 `RandomPool` 和 `BlessingChoiceGenerator` 根据档案的 `IsLocked` 过滤候选。0.11.0 的全解锁会把职业技能、战斗合成牌、事件遗物和教程祝福等放进随机池。修复后，初始化逐表遍历原版卡牌、遗物和祝福的默认锁定项，用 `Commands.lockitem` 清除旧解锁标记，再用 `BuySave` 按购买记录恢复「破损表盘」等物品的解锁资格。此过程不会运行购买脚本或重复发货。已有牌组、遗物和祝福实例保持原样，固定奖励仍由原版直接发放。
+
+**卡包勾选**　每席 `CardPackUI` 独立保存勾选。离开大厅时，`OnDestroy` 把本席选择与原有隐藏项写回 `UseCardPack`，根据联机状态增减 `cardpack_13`。普通战后奖励、商店和命运树使用 `CardPackCheck` 按本席启用卡包和 DLC 权限过滤。固定赠送和仓库物品另按各自来源处理。不同卡包组合的[候选数对照](playtest.md#ai-drops)分别列出联机包是否启用。
+
+**旧档整备**　本机 AI 将备选牌移入主牌、装备备用遗物、从私人仓库取物或通过共享仓库存取物品时，沿用虚拟私库对原版物品永久来源的判断。「勾画世界」是职业技能，「弑神武装」「律令：死亡」「流星爆」是战斗合成牌，均不能通过上述操作带入。原版初始牌、固定奖励和永久进化牌仍可带入。事件中的「记忆具现化」会自行消失并换成另一件遗物，不能从虚拟私库领取。
 
 **地图整备保存**　原版 `OutDeckUI.OnDisable` 在地图上发送 `CmdSyncRoleTable`。0.5.4 在房主端 `GameServer.ReceiveRoleTable` 前后检查本房 AI 的主牌和备选实例序列。已有全队同步完成、普通地图打开且原版已将变化写入当前冒险档内存时，调用 `GameSaveManager.Save()`。避免再次调用 `GameServer.SaveGame()` 重置全员收集计数与回调。准备按钮只通知队伍就绪。
 
@@ -151,13 +159,13 @@ Build `27728236` 的顶栏遗物和两处售牌菜单均用 `RoleTable.GetSalePr
 
 ### 本机 AI 的虚拟私库
 
-0.11.0 按 Steam Build `27755940` 核对。只有普通模式的本机 AI 在休息室打开个人背包时提供虚拟候选。真人、调试双端和共享仓库不参与。
+0.11.0 引入虚拟私库。只有普通模式的本机 AI 在休息室打开个人背包时提供虚拟候选。真人、调试双端和共享仓库不提供虚拟库存。当前源码对真实私库取物、共享仓库存取和[旧档整备](#ai-progression)也检查原版物品是否有永久来源。
 
 - **物品**　[PrivateStock](../src/Entry/PrivateStock.cs) 只筛选原版可用定义，检查物品及所属卡包的 DLC 权限和卡包解锁状态。本局卡包勾选控制掉落，不限制以往可存入的物品。默认锁定的物品仅收录有明确永久来源的初始牌、固定奖励和永久进化目标。职业技能、临时生成物、永恒牌和缺少必要配置的条目排除在外。
 - **领取**　按窗口和页签缓存候选 ID。观察时不创建物品或执行物品脚本。提交按 `DecisionWindow` 校验目标并复查权限，仅为所选定义创建一个新实例，按 `ShowHadItems` 初始化 `SafeBoxItem`，通过原版 `PutItBack` 转入本席构筑。虚拟物品不会批量写入 `CardData` 或 `RelicData`。
 - **金币**　`BreaksUI.Awake` 将 `SafeBoxGetMoneyCount` 重置为 5。`ChangeMoney` 每次从仓库扣余额的十分之一，至多 200，角色得到其中一半，随后应用 `MoneyMultiplier` 和钱包上限。仅在原版取款按钮可用时提供操作。[CampRules](../src/Entry/CampRules.cs) 在同步调用期间为本席提供足额虚拟余额，逐笔检查次数和钱包增量，在 `finally` 恢复原余额并刷新显示。没有收益时不点击。
 
-在本机表和游戏程序集上离线模拟 Steam 授权，启用 DLC 时得到 22 个职业、21 个可见卡包和 315 张牌、165 件遗物的候选。未启用时分别为 18、19、279、155。实机结果还取决于原版数据缓存、窗口、已用次数和容量。本次离线检查没有执行联机 UI 点击。
+在 Build `27755940` 的本机表和游戏程序集上离线模拟 Steam 授权。排除「记忆具现化」后，启用 DLC 时有 22 个职业、21 个可见卡包，私库候选为 315 张牌、164 件遗物。未启用时分别为 18、19、279、154。实机结果还取决于原版数据缓存、窗口、已用次数和容量。[隔离双端实测](playtest.md#ai-drops)只查阅了库存，未领取物品。
 
 ## 既有实测与资料
 

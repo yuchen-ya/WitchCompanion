@@ -46,6 +46,8 @@ For guided setup, give your agent [AGENT_SETUP.md](AGENT_SETUP.md). The host sav
 
 ## Install from source
 
+The source includes [unreleased fixes for AI drops and older saves](CHANGELOG.md#未发布). When you add a teammate again, its client clears old unlocks that put combat-only items into random rewards. Items already in the run stay in place.
+
 Close the game, back up your saves and disable the Workshop copy. You also need PowerShell 7.2+, the .NET 10 SDK and `ilspycmd` (`dotnet tool install --global ilspycmd`). From the repository root, run the following commands.
 
 ```powershell

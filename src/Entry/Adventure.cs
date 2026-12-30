@@ -53,7 +53,7 @@ internal sealed partial class Adventure
 
     internal void Install(ModConfig config, bool nativeAi)
     {
-        usePrivateStock = nativeAi;
+        this.nativeAi = nativeAi;
         // The last client can receive RpcTryChange during the same call.
         config.AddMethodHookBefore(typeof(EventUI), nameof(EventUI.TryChangeMap), _ => transitions.SubmitEvent());
         // BattleRewardsUI.Entry calls TryChange before closing its window.
@@ -762,6 +762,7 @@ internal sealed partial class Adventure
             string? moveBlock = null;
             if (minimum) moveBlock = "deck_min";
             else if (equipped && role.UnCardList.Count >= role.MaxAlCardCount) moveBlock = "reserve_full";
+            else if (!equipped && !CanCarryItem(data, card: true)) moveBlock = "protected";
             else if (!equipped && role.cardList.Count >= role.CardTopCount) moveBlock = "deck_max";
             if (moveBlock == null)
             {
@@ -892,7 +893,7 @@ internal sealed partial class Adventure
             if (!(remove ? role.relicList : role.WithoutArmedRelicList).Contains(item.dataConfig)) continue;
             if (!item.floatingWindow.gameObject.activeSelf && int.TryParse(item.Rarity, out int rarity))
                 SellRelic(item, role, remove ? "relics" : "unequipped", rarity, () => box.ShowFloatingWindow(item));
-            if (!remove && role.relicList.Count >= RelicSlots) continue;
+            if (!remove && (role.relicList.Count >= RelicSlots || !CanCarryItem(item.dataConfig, card: false))) continue;
             Transform target = remove ? spare : equipped;
             var slot = target.parent.GetComponent<SwapContentIdentity>();
             if (slot == null || slot.Content != target || target == item.lastParent || (slot.CheckType && slot.ItemName != "Relic") ||

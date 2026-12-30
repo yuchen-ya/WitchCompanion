@@ -43,14 +43,18 @@ internal static class RoomDlc
 
     internal static void UnlockBaseProgression(DlcContent? offline)
     {
-        if (offline == null)
-        {
-            Commands.unlockall();
-            return;
-        }
-        // The original unlockall also visits skills and alternate forms. Only persist
-        // the unlocks that this isolated profile could earn without the room DLC.
-        foreach (string id in Singleton<GameConfigManager>.Instance.LockedIds)
-            if (!offline.IsBlocked(id)) Commands.unlock(id);
+        var config = Singleton<GameConfigManager>.Instance;
+        // Remove old unlockall grants from the native drop pools. BuySave restores
+        // real purchase unlocks (relic_24) without running purchase scripts.
+        foreach (var type in new[] { DataType.Card, DataType.Relic, DataType.Bless })
+            foreach (string id in config.GetTable(type).LockedIds)
+                if (config.NativeIds.Contains(id)) Commands.lockitem(id);
+        config.BuySave();
+
+        // Unlock preparation choices only. CardPackUI owns the enabled pack set.
+        var baseDlc = offline ?? config.Dlc;
+        foreach (var type in new[] { DataType.Career, DataType.Partner, DataType.CardPack, DataType.Hard })
+            foreach (string id in config.GetTable(type).LockedIds)
+                if (config.NativeIds.Contains(id) && !baseDlc.IsBlocked(id)) Commands.unlock(id);
     }
 }
