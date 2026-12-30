@@ -8,7 +8,7 @@
 
 ### 本机传输方式（stdio 与 Streamable HTTP）
 
-从 0.8.0 起，MCP 服务调用 `claim_seat()` 时会在本机请求中写入 `mcp_protocol="act/2"`。调用方无需传参。旧进程即使看到新脚本也可能继续运行旧代码。游戏端在分配空席前检查标识，不匹配就拒绝领席，返回 `restart_mcp_and_refresh_tools`，大厅对应行提示重启服务并刷新工具列表。新服务成功领席后提示消失。0.11.0 仍沿用这个领席标识。更新时，即使能领席也要重启服务并刷新工具列表，才能使用私库查询。席位归属、授权和租约独立校验。
+从 0.8.0 起，MCP 服务调用 `claim_seat()` 时会在本机请求中写入 `mcp_protocol="act/2"`。调用方无需传参。旧进程即使看到新脚本也可能继续运行旧代码。游戏端在分配空席前检查标识，不匹配就拒绝领席，返回 `restart_mcp_and_refresh_tools`，大厅对应行提示重启服务并刷新工具列表。新服务成功领席后提示消失。0.11.1 仍沿用这个领席标识。更新时，即使能领席也要重启服务并刷新工具列表，才能使用私库查询。席位归属、授权和租约独立校验。
 
 - **stdio MCP（默认）**　单席和全队启动提示词的末行附带所选档案的 `mcpServers` 配置。外部客户端按席启动 `scripts/companion_mcp.py`。已配置服务的玩家可在「手动配置」中选择「仅复制提示词」。
 - **本机回环 HTTP MCP（`--local-http <slot_session>`）**　在 Steam 房主大厅「管理队友 → 手动配置」点击「复制 MCP 地址」时，由 `McpLink` 按需拉起 `companion_mcp.py --session <aiN> --local-http <32位会话ID>`，仅绑定 `127.0.0.1` 随机端口与 32 字节随机令牌路径，不接受代理头与 WebSocket。该端点单席互斥（`max_sessions=1`），无状态请求空闲 90 秒后自动释放控制权。房主移除席位、关闭 stdin 管道或退出游戏时自动终止。地址不会写入提示词或宿主日志。
@@ -198,7 +198,7 @@ uv run --python 3.12 --script scripts/companion_mcp.py --seat host
 
 普通模式本机 AI 的职业和卡包范围按[房主本次加载的 DLC](game-api.md#native-room)确定。各席独立勾选卡包，普通随机掉落按本席实际启用的卡包和原版解锁条件筛选。私库允许带入其他已解锁卡包中可永久获得的物品。
 
-**旧档整备**　当前源码对本机 AI 的原版物品检查[永久来源](game-api.md#ai-progression)。受限备选牌在 `deck_blockers` 中标为 [`move=protected`](mcp-context-plan.md#legacy-deck)，没有移入主牌的动作。能否分解或出售单独判断。受限遗物不能从备用区装备。真实私库不提供受限物品的取出动作，共享仓库也不提供对应的交入或取出动作。即使物品仍列在 `warehouse.items` 中，也只能提交当前 `actions` 里的操作。
+**旧档整备**　0.11.1 起对本机 AI 的原版物品检查[永久来源](game-api.md#ai-progression)。受限备选牌在 `deck_blockers` 中标为 [`move=protected`](mcp-context-plan.md#legacy-deck)，没有移入主牌的动作。能否分解或出售单独判断。受限遗物不能从备用区装备。真实私库不提供受限物品的取出动作，共享仓库也不提供对应的交入或取出动作。即使物品仍列在 `warehouse.items` 中，也只能提交当前 `actions` 里的操作。
 
 ### 从奖励页到实际入组
 

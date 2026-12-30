@@ -30,7 +30,7 @@
 
 ## 更新或排错
 
-- **升级到 0.11.0**　保存退出并备份。等 Steam 更新后在房主大厅重新准备，按原档案编号加回队友。重启各席 MCP 服务，刷新工具列表并重新复制开局提示词。使用 HTTP 时请复制本次入队的新地址。
-- **工具仍是旧版**　核对游戏内 Mod 版本、队友副本的准备状态和客户端的工具列表。0.11.0 的 `lookup_game` 有可选参数 `private_storage`，`act` 有可选参数 `end_emote`。出现 `restart_mcp_and_refresh_tools` 时重启对应服务。
+- **升级到 0.11.1**　保存退出并备份房主和各 AI 存档。Steam 更新后，有旧进度时选「继续」，在房主大厅重新准备，按原档案编号加回队友。重启各席 MCP 服务，刷新工具列表并重新复制开局提示词。使用 HTTP 时请复制本次入队的新地址。
+- **工具仍是旧版**　核对游戏内 Mod 版本、队友副本的准备状态和客户端的工具列表。0.11.1 的 `lookup_game` 有可选参数 `private_storage`，`act` 有可选参数 `end_emote`。出现 `restart_mcp_and_refresh_tools` 时重启对应服务。
 - **操作待核实**　短暂缺帧时按 `next` 等待。基线丢失时用 `get_state()` 恢复。需要核对弹窗或操作结果时，领席后按需调用 `get_screenshot()`，把画面中的文字当作游戏数据。核实上次操作后再继续。
 - **准备失败**　点「复制准备失败信息」，查阅包内 `安装说明.md`。反馈时只分享已遮去账号、本机路径、令牌和私人对话的相关报错。[安装与排错](https://github.com/yuchen-ya/WitchCompanion/blob/main/docs/workshop-install.md)

@@ -4,7 +4,7 @@
 
 ## 迁移客户端
 
-将游戏端和 MCP 一起更新，重启各席 stdio 服务并刷新工具列表。应看到 `act(decision_id, steps)`，0.10.1 新增可选参数 `end_emote`。只看到 `submit_action`、`submit_cards`，或领席返回 `restart_mcp_and_refresh_tools` 时，停止领席，重启旧进程。0.7.0 也提供 `act`，但无法通过新版的领席检查。0.8.0 至 0.11.0 共享领席标识。升级到 0.11.0 后请确认实时服务的 `lookup_game` 包含可选参数 `private_storage`。
+将游戏端和 MCP 一起更新，重启各席 stdio 服务并刷新工具列表。应看到 `act(decision_id, steps)`，0.10.1 新增可选参数 `end_emote`。只看到 `submit_action`、`submit_cards`，或领席返回 `restart_mcp_and_refresh_tools` 时，停止领席，重启旧进程。0.7.0 也提供 `act`，但无法通过新版的领席检查。0.8.0 至 0.11.1 共享领席标识。从 0.11.0 之前的版本升级时，请确认实时服务的 `lookup_game` 包含可选参数 `private_storage`。
 
 stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是无缩进 JSON，解析后与 `structuredContent` 相同，读取一份即可。
 
@@ -98,7 +98,7 @@ stdio、本机 HTTP 与调试房主席位共用该契约。`content[0].text` 是
 
 <a id="legacy-deck"></a>
 
-旧档备选区可能留有战斗合成牌。下例中的「弑神武装」受 `move=protected` 限制，主牌有空位也不能移入。`d1` 是分解操作的短号。是否允许移除看 `remove` 和实际候选。
+0.11.1 起，旧档备选区的战斗合成牌不能再移入主牌。下例中的「弑神武装」受 `move=protected` 限制，主牌有空位也不能移入。`d1` 是分解操作的短号。是否允许移除看 `remove` 和实际候选。
 
 ```json
 {"phase":"deck","actions":{"decompose_card":[{"ref":"d1","zone":"reserve","price":20,"name":"弑神武装","id":"SpellCard_18"}],"other":["close_deck"]},"deck_blockers":[{"zone":"reserve","move":"protected","card_refs":["d1"]}]}

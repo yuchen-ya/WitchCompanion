@@ -17,13 +17,18 @@ Host the run and choose the route and encounters. **One to three AI teammates** 
 
 > **Bring one agent per seat that can keep calling local [MCP](https://modelcontextprotocol.io/) tools.** You supply the model and pay for usage. Cloud providers receive the seat’s hand, build, public battle state and party chat. The screenshot tool also sends that seat’s game view when used. Try one seat first and keep the temporary MCP address private.
 
+## Fixes in 0.11.1
+
+- **AI random drops.** Each seat still picks its own card packs. Drops within those packs now follow the game's original unlock rules. When an AI teammate rejoins, its profile clears outdated unlock flags and restores unlocks from recorded purchases.
+- **Older saves.** Existing decks, relics and blessings are preserved. AI teammates can no longer move combat-only crafted cards into the main deck, equip temporary relics, or bring in or trade these items through storage. [Playtest and offline comparison](docs/playtest.md#ai-drops)
+
+**[Upgrading](docs/workshop-install.md#upgrade)** — Save and exit, then back up the host and AI saves. After updating, prepare clients again in the host lobby and re-add teammates by their original profile numbers. Restart each MCP server, refresh its tools and send fresh prompts.
+
 ## What's new in 0.11.0
 
 - **[DLC card packs](docs/workshop-install.md#dlc)** are available to local teammates if the game confirms that the host owns, installed, enabled and loaded the DLC. Each agent picks its own packs. Restart the game and add teammates again after changing DLC settings.
-- **[Private storage](docs/workshop-install.md#private-storage)** lets each AI choose eligible, unlocked items at rest stops. Real and virtual stock share a limit of one card and one relic per run. Virtual withdrawals use the remaining allowance at that stop and leave the real balance intact.
+- **[Private storage](docs/workshop-install.md#private-storage)** lets each AI choose eligible, unlocked items at rest stops. Their packs do not have to be enabled for the current run. Real and virtual stock share a limit of one card and one relic per run. Virtual withdrawals use the remaining allowance at that stop and leave the real balance intact.
 - **Turn flow** fixes a check that could leave teammates waiting after a map transition. Agents get an earlier response after ending a turn and see forced discard or retain prompts sooner.
-
-**[Upgrading](docs/workshop-install.md#upgrade)** — Save, exit and back up your profiles. After updating, prepare clients again, restore the original profile numbers, restart each MCP server, refresh tools and send fresh prompts.
 
 ## Host your first game
 
@@ -45,8 +50,6 @@ The mod’s controls and prompts are in Simplified Chinese.
 For guided setup, give your agent [AGENT_SETUP.md](AGENT_SETUP.md). The host saves the run. Each client keeps its own profile. [Save and resume](docs/workshop-install.md#resume) · [Troubleshooting](docs/workshop-install.md#卡在哪一步)
 
 ## Install from source
-
-The source includes [unreleased fixes for AI drops and older saves](CHANGELOG.md#未发布). When you add a teammate again, its client clears old unlocks that put combat-only items into random rewards. Items already in the run stay in place.
 
 Close the game, back up your saves and disable the Workshop copy. You also need PowerShell 7.2+, the .NET 10 SDK and `ilspycmd` (`dotnet tool install --global ilspycmd`). From the repository root, run the following commands.
 

@@ -59,7 +59,7 @@ RuntimeGameplayAutomationService.GetLegalActions()
 
 <a id="ai-progression"></a>
 
-**离线 AI 的局外进度**　[Seat.Initialize](../src/Entry/Seat.cs) 在主菜单、连接房主前调用 [RoomDlc.UnlockBaseProgression](../src/Entry/RoomDlc.cs)。当前源码只自动解锁原版职业、伙伴、卡包和难度选项，按副本原有的离线 `Dlc.IsBlocked` 排除房间临时授权。`GameEntryUI.ShowCareer` 在 `playCount=0` 时仅列首个职业，因此只将零局 AI 的计数置为 1。真人房主和调试双端不执行这段初始化。
+**离线 AI 的局外进度**　[Seat.Initialize](../src/Entry/Seat.cs) 在主菜单、连接房主前调用 [RoomDlc.UnlockBaseProgression](../src/Entry/RoomDlc.cs)。0.11.1 起只自动解锁原版职业、伙伴、卡包和难度选项，按副本原有的离线 `Dlc.IsBlocked` 排除房间临时授权。`GameEntryUI.ShowCareer` 在 `playCount=0` 时仅列首个职业，因此只将零局 AI 的计数置为 1。真人房主和调试双端不执行这段初始化。
 
 **随机掉落**　原版 `RandomPool` 和 `BlessingChoiceGenerator` 根据档案的 `IsLocked` 过滤候选。0.11.0 的全解锁会把职业技能、战斗合成牌、事件遗物和教程祝福等放进随机池。修复后，初始化逐表遍历原版卡牌、遗物和祝福的默认锁定项，用 `Commands.lockitem` 清除旧解锁标记，再用 `BuySave` 按购买记录恢复「破损表盘」等物品的解锁资格。此过程不会运行购买脚本或重复发货。已有牌组、遗物和祝福实例保持原样，固定奖励仍由原版直接发放。
 
@@ -159,7 +159,7 @@ Build `27728236` 的顶栏遗物和两处售牌菜单均用 `RoleTable.GetSalePr
 
 ### 本机 AI 的虚拟私库
 
-0.11.0 引入虚拟私库。只有普通模式的本机 AI 在休息室打开个人背包时提供虚拟候选。真人、调试双端和共享仓库不提供虚拟库存。当前源码对真实私库取物、共享仓库存取和[旧档整备](#ai-progression)也检查原版物品是否有永久来源。
+0.11.0 引入虚拟私库。只有普通模式的本机 AI 在休息室打开个人背包时提供虚拟候选。真人、调试双端和共享仓库不提供虚拟库存。0.11.1 起对真实私库取物、共享仓库存取和[旧档整备](#ai-progression)也检查原版物品是否有永久来源。
 
 - **物品**　[PrivateStock](../src/Entry/PrivateStock.cs) 只筛选原版可用定义，检查物品及所属卡包的 DLC 权限和卡包解锁状态。本局卡包勾选控制掉落，不限制以往可存入的物品。默认锁定的物品仅收录有明确永久来源的初始牌、固定奖励和永久进化目标。职业技能、临时生成物、永恒牌和缺少必要配置的条目排除在外。
 - **领取**　按窗口和页签缓存候选 ID。观察时不创建物品或执行物品脚本。提交按 `DecisionWindow` 校验目标并复查权限，仅为所选定义创建一个新实例，按 `ShowHadItems` 初始化 `SafeBoxItem`，通过原版 `PutItBack` 转入本席构筑。虚拟物品不会批量写入 `CardData` 或 `RelicData`。
