@@ -24,12 +24,6 @@
 
 **[从旧版升级](docs/workshop-install.md#upgrade)**　保存退出并备份房主和各 AI 存档。更新后在大厅重新准备，按原档案编号加回队友，重启各席 MCP、刷新工具列表并发送新版提示词。
 
-## 0.11.0 有什么变化
-
-- **[DLC 卡包](docs/workshop-install.md#dlc)**　每次加人时，原版会检查房主已拥有、安装、启用且本次已加载的 DLC。各席独立勾选可用卡包。更改 DLC 后请重启游戏，重新添加队友。
-- **[休息室私库](docs/workshop-install.md#private-storage)**　AI 能从虚拟私库选取符合解锁和入库条件的牌及遗物。所属卡包无需本局勾选。虚拟候选与真实库存共用每局一张牌、一件遗物的额度。取款遵守本休息点的次数限制，虚拟取款不扣真实余额。
-- **地图与战斗**　修复地图转场后队友卡在准备核验的问题，缩短结束回合后的等待，让强制弃牌和留牌窗口更快传给智能体。
-
 ## 第一次带 AI 开房
 
 安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 后完全退出并重启 Steam。[订阅工坊版](https://steamcommunity.com/sharedfiles/filedetails/?id=3864254483)后，首次准备会联网下载依赖并创建三份独立客户端，需约 **4 GiB** 空间。每启动一席都会额外占用内存和显卡资源。**先[备份存档](docs/workshop-install.md#resume)，新开普通模式会覆盖该模式旧进度。**
